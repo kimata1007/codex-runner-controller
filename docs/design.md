@@ -1,128 +1,137 @@
 # Codex Runner Controller 全体設計書
 
-本書は目標アーキテクチャの規範である。実装の進捗や履歴は記載しない。アーキテクチャ図は [diagrams.md](diagrams.md) を参照する。
+本書は目標アーキテクチャの規範である。図は [diagrams.md](diagrams.md) を参照する。
 
 ## 1. 目的と設計原則
 
-Kubernetes上で会話単位のCodex実行環境を起動・停止・再開し、ユーザーの指示に基づく相談、Web調査、コード編集、ビルド、テスト、Git push、Pull Request作成を自律的に実行する。
+**Zero Trust, Maximum Autonomy — AIを信頼せず、既存のChatGPTサブスクリプションとGitHub利用を維持しながら、実行環境を隔離する。**
 
-**Zero Trust, Maximum Autonomy — AIを信頼せず、AIが自由に動作できる境界を構築する。**
+- Session Pod全体（runner-agent、Codex App Server、Shell、依存パッケージ、PVC、イベント）を非信頼領域とする。
+- 管理用固定Token、Refresh Token、暗号化鍵、CA秘密鍵、DB資格情報、Kubernetes API TokenをSession Podへ渡さない。既存ChatGPT認証に必要な短命Access Tokenは明示的な例外とする。完全なSecretless構成とは称さない。
+- クラスタ内部はDefault Deny、Fail Closedとし、公開インターネットへの通信は許可する。公開宛先への情報流出やAccess Tokenの窃取・再利用を防ぐ保証はない。
+- gVisor、CNI/NetworkPolicy、Workload Identity、mTLS、接続認可を独立した防御層とする。
+- Runner APIからSessionへの双方向制御接続を開始する。Sessionから管理サービスへの新規接続は許可しない。
+- 既存機能の維持と最小構成を優先する。独立SessionPolicy CRD、GitHub Proxy、Web Proxy、Model Proxyは基本構成に含めない。新しい外部Proxyを必須とせず、APIキー課金へ切り替えない。
 
-- Session Pod全体を非信頼領域とする。runner-agent、Codex App Server、シェル、取得したソース、依存パッケージ、PVCの内容、AIが返すイベントも信頼しない。
-- AIに固定Token、OAuth資格情報、API Key、証明書秘密鍵、Kubernetes API Tokenを渡さない。環境変数、引数、ファイル、ボリューム、履歴、ログのいずれにも配置しない。公開設定値やセッション識別子は秘密として扱わない。
-- Workload Identity、mTLS、Authorization、NetworkPolicyを独立した防御層とする。ネットワークの位置や暗黙の信頼で認証を省略しない。
-- Node ProxyをGoで自作する。暗号、TLS、OSの隔離機構は標準技術を使用し、汎用Service Mesh全体を再実装しない。
-- Runner APIからSession Podへ実行制御接続を開始する。結果・承認要求・イベントはその接続上で返す。
-- Default Deny、Fail Closedを徹底する。AIがProxyを迂回したり、別Sessionになりすましたりできないことを必須とする。
-- 許可された操作範囲ではコマンド単位の承認を求めない。権限拡張と特に重大な外部操作を別途認可する。
-
-信頼する基盤はKubernetes API、Controller、Runner API、ノードOS、CNI、Node Proxy、Identity Issuer、Policy Store、外部サービスProxyである。各基盤間も明示的な認証・認可を要求する。ノードやCAの侵害はセッション隔離の保証範囲外とし、専用ノードプールと権限の分離により影響を限定する。AIに許可されたデータを許可された外部サービスへ送信するリスクは残る。
+信頼境界はKubernetes API、Controller、Runner API、既存Auth Broker、ノードOS、CNI、Node Proxy、Identity Issuerである。ノード・CA・管理主体の侵害は保証範囲外。権限拡張は人間が認可する。外部サービスの認可は当該サービスの実効権限に依存する。
 
 ## 2. コンポーネント
 
 | コンポーネント | 責務 |
 | --- | --- |
-| Mobile/Web Client | 会話作成、入力、履歴、SSE、承認、権限設定 |
-| Runner API | ユーザー認証・会話認可、Message/Runの永続化、FIFOキュー、セッション制御、イベント検証・SSE、権限の確定 |
-| Codex Runner Controller | CodexSessionのreconcile、Pod/PVC/Service/ServiceAccount/通信ポリシーの管理、Idle停止、Identityと権限の失効 |
-| Session Pod | 非信頼のrunner-agent、Codex App Server、Shell、Git・Webツール |
+| Mobile/Web Client | 会話、履歴、SSE、承認、権限設定 |
+| Runner API | ユーザー認証・会話認可、永続化、FIFO、制御接続、イベント検証 |
+| 既存Auth Broker | ChatGPTデバイス認証、Refresh Token保管・更新、Access Token供給 |
+| Controller | CodexSession、Pod/PVC/ServiceAccount、認可状態、Idle停止・失効 |
+| Session Pod | gVisor上の非信頼runner-agent、Codex App Server、Shell、Git・Webツール |
 | Conversation Store | Conversation、Message、Run、Event、Approvalの永続化 |
-| Session PVC | 会話固有のCODEX_HOME、スレッド履歴、Gitワークツリー。秘密情報を保存しない |
-| Identity Issuer | ワークロードを検証し、短命X.509証明書を発行する |
-| Node Proxy | ノード単位の通信捕捉、送信元Identity解決、L4認可、mTLS、受信認可、監査 |
-| Policy Store | 管理側だけが更新できる有効期限付きの認可情報 |
-| CNI / NetworkPolicy | 強制的な通信経路、送信元偽装防止、ネットワーク隔離 |
-| GitHub Proxy | Git取得・push・PR作成/更新を操作単位で認可し、GitHub認証を代理する |
-| Web Proxy | Web検索、公開ページ取得、必要なパッケージ取得を認可する |
-| Model Proxy | モデル認証を代理し、利用可能モデル・予算・リクエストを制御する |
+| Session PVC | 会話固有のCODEX_HOME、履歴、ワークツリー。管理用資格情報を保存しない |
+| Identity Issuer | ワークロード検証と短命X.509証明書発行 |
+| Node Proxy | DaemonSet、ローカル接続元認証、L4認可、mTLS、監査 |
+| CodexSession CRD | 希望状態とController管理の有効な認可状態（Policy Storeの論理機能） |
+| CNI / NetworkPolicy | Pod UIDと通信経路の結合、内部通信隔離、公開宛先へのegress制御 |
 
-会話DBはRunner APIの専用データストアとし、Session Podから直接アクセスさせない。DB製品は独立した永続化設計に従う。Kubernetes CRDにはインフラの望ましい状態のみを保持し、本文・イベント・資格情報は保存しない。
+会話DBはRunner API専用。Sessionから直接アクセスさせない。CRDには会話本文・イベント・資格情報を保存しない。
 
 ## 3. Workload Identity
 
-Workload Identityはユーザー認証とは独立して、動作中のワークロードを認証する。人間の認可はRunner API、Podの認証はNode ProxyとIdentity Issuerが担当する。IdentityはSPIFFE URI形式とし、例として以下を使用する。
+人間の認証とワークロード認証を分ける。SPIFFE URI形式のIdentityを使用する。
 
 - spiffe://codex.local/system/runner-api
-- spiffe://codex.local/system/controller
-- spiffe://codex.local/session/conversation-001/pod/PodUID（実際は正規化されたUID）
-- spiffe://codex.local/proxy/github
-- spiffe://codex.local/proxy/web
-- spiffe://codex.local/proxy/model
+- spiffe://codex.local/session/conversation-001/pod/PodUID（正規化UID）
 
-Identityの発行・利用手順:
+1. Controllerが認可済みCodexSessionからPodと専用ServiceAccountを作る。Pod UID、Node UID、ServiceAccount UID、所有関係はKubernetes APIを正本とする。
+2. 信頼されたCNI連携がPodのNetwork Namespace、veth、接続世代をPod UIDと結びつける。
+3. Node ProxyはAudience限定の投影ServiceAccount TokenでIssuerに接続する。IssuerはTokenReviewとライブなPod/Node/ServiceAccount/DaemonSet・所有関係、対象ワークロードの有効な認可を検証する。
+4. Node Proxyはワークロードごとに秘密鍵を生成しCSRを送る。Issuerは自己申告SANを信用せず検証済み情報からIdentityを構成する。
+5. Node Proxyが証明書・鍵をPod外に保持する。初期TTLは5分、認可期限を超えず、期限前に更新する。CA鍵はIssuerに隔離する。
+6. Pod削除・再作成・移動では旧UIDのルート、発行権限、認可、既存接続を失効させる。IP再利用でIdentityを継承しない。
 
-1. Controllerが認可済みCodexSessionからPodと専用ServiceAccountを作成する。Pod UIDとNode割当はKubernetes APIを正本とする。
-2. CNIがPodのNetwork Namespace、インターフェース、接続世代をPod UIDに結びつけ、ノード側の信頼できる状態に登録する。
-3. Node Proxyはノードに紐づいた認証情報でIdentity Issuerへ接続する。Issuerは認証済みノード、Pod UID、ServiceAccount、配置先、管理対象であることを検証し、当該ノードに存在する許可済みワークロードに限り発行を認める。
-4. Node ProxyがPodごとに秘密鍵を生成し、CSRの署名により鍵の所有を証明する。Issuerは要求内の自己申告SANを使用せず、検証済み情報からIdentityを構成し署名する。
-5. Node Proxyが短命証明書と秘密鍵をAI Pod外に保持する。初期TTLは5分、期限前にローテーションする。CA鍵はIssuer側に隔離する。証明書・鍵・信頼バンドルの配布とローテーションは標準X.509/SPIFFE準拠の実装を利用する。
-6. Pod削除・再作成・移動時は古いPod UIDの発行権限、通信ルート、認可、既存接続を失効させる。IP再利用でIdentityを継承しない。
-
-IPアドレス、AIの自己申告ヘッダー、Session IDだけによる認証は禁止する。WIF（Workload Identity Federation）は外部の認証基盤との信頼連携・短命資格情報交換が必要な場合に限って利用し、クラスタ内部のWorkload Identityとは区別する。
+IP、自己申告ヘッダー、Session IDだけでは認証しない。Runner APIのIdentityも信頼できるローカル接続元とライブなDeployment/Pod/ServiceAccountに結びつける。
 
 ## 4. Node Proxyと通信経路
 
-Node Proxyは各対象ノードにDaemonSetとして配置する。信頼されたノード側のCNI連携がPodの通信を捕捉し、Pod UIDと本来の宛先をNode Proxyへ伝える。AI側から設定変更できない経路を用いる。LinuxのNetwork Namespace、veth、iptables/nftablesまたはeBPFを利用できるが、採用する実装は実際のCNI/Sandbox Runtimeとの互換性を満たすことを条件とする。
+Node Proxyは各対象ノードにDaemonSetとして1つ配置する。Runner APIはCNIにメッセージを送るのではなく、同一ノードのNode Proxyの専用Unix Domain Socket（例: /run/codex-node/runner-api.sock）に明示的に接続し、対象Pod UIDを指定する。通常のTCP通信の透過捕捉ではない。
 
-Node Proxyの内部コンポーネント:
+ソケットは信頼領域だけに限定してマウントし、専用ディレクトリ・所有権・モード、Pod admission/RBACで保護する。Session PodにはhostPathを許可しない。Node Proxyは実際の接続元をOSのpeer credentials等と信頼できるPod所属情報に結びつけ、ライブなRunner API PodのUIDと所有関係を検証する。単に同一ノードにRunner APIが存在することやソケットパスを知っていることを認証としない。複数レプリカを一意に識別できない場合は拒否する。実際の接続元との結合は受入条件である。
 
-| コンポーネント | 責務 |
+| 内部機能 | 責務 |
 | --- | --- |
-| Traffic Interceptor | CNI連携、元ソケット・送信元・宛先の信頼できる取得 |
-| Identity Resolver | ライブなPod UID・ノード配置と通信元の照合 |
-| Certificate Manager | ワークロードごとの証明書・鍵の取得、更新、破棄 |
-| Authorization Engine | 送信元Identity、接続先Identity、ポート、方向の完全一致による認可 |
-| mTLS Transport | 双方の証明書を検証して通信を中継 |
-| Audit Logger | 許可・拒否・接続ID・Identity・時刻を記録 |
+| Local Control Listener | Unix Socketの接続元と対象Pod UIDを検証 |
+| Identity Resolver | ライブなPod UID・ノード配置と通信元を照合 |
+| Certificate Manager | ワークロード証明書・鍵の取得、更新、破棄 |
+| Authorization Engine | 送信元・宛先Identity、ポート、方向、期限の検証 |
+| mTLS Transport | TLS 1.3による証明書相互検証と中継 |
+| Audit Logger | 許可・拒否・接続ID・Identity・時刻 |
 
-送信側Node Proxyは送信元ワークロードの証明書を用い、受信側Node Proxyは目的ワークロードの証明書を用いる。双方がCAチェーン、有効期限、用途、期待するURI SAN、秘密鍵の所有を検証する。TLS 1.3を使用する。受信側でも独立して送信元と宛先を認可する。同じノード内の通信も同じ認可を通過させる。mTLSは双方の身元と通信の機密性・完全性を検証するものであり、相手の操作を無条件に許可するものではない。
+送信側Node ProxyはRunner APIの証明書、受信側Node Proxyは対象Session Podの証明書を使用し、CAチェーン、期限、用途、期待URI SAN、鍵の所有を相互検証する。受信側も独立して認可する。Sessionへの最終区間はCNI/ホスト側で隔離された経路とし、他Podからの直接接続を拒否する。同一ノードでも同じIdentityと送受信認可を適用し、mTLSを維持する（自己ノード内のTLS接続）。証明書はアプリケーションに渡さない。
 
-Node ProxyはGitHub操作やWeb検索等の業務ロジックを持たない。外部サービスProxyへ伝えるIdentityは、認証済み接続に結びつける。受信Proxyから宛先サービスへのローカル区間は外部から迂回できないよう隔離し、呼び出し元が任意に指定するヘッダーを信用しない。
+外向き公開通信はNode Proxy間のmTLS制御経路と区別する。Session Podから既存CNI・ノードのルーティング/NAT等を経由して外部へ接続する。独自Web Proxy等は設けない。CNIプラグインはPod作成・削除時に設定を行い、通信時の強制はカーネル側で行う。既存CNIを置き換えず、必要な追加プラグインを連携させる。実際のCNI/gVisor互換性を必須とする。
 
 ## 5. AuthorizationとNetworkPolicy
 
-L4の接続認可とL7の操作認可を分離する。Policy Storeの権限はユーザー認可済みのセッション設定から生成し、Controllerのみが更新できる。未登録・期限切れ・検証失敗時は拒否する。変更・失効は既存接続にも適用し、検証できなくなった接続を有限時間内に切断する。
+認可情報の正本はCodexSessionとし、独立したSessionPolicy CRDは設けない。spec.permissionsはユーザー認可済みの希望権限、status.authorizationはControllerのみが更新する実効権限とする。実効権限にはSession UID、Pod UID、Node UID、ServiceAccount UID、observedGeneration、単調増加version、grants、expiresAt、revokedを含める。秘密情報は含めない。
+
+statusサブリソースとRBAC/admissionで更新主体を分離し、UIDの不変性・versionの単調性・同一Pod UIDの失効後再認可禁止を強制する。新Podには新しいUIDと認可を発行する。Node ProxyとIssuerはライブ状態・希望世代との一致を確認する。CRD読取権限が権限変更につながらないことを保証する。権限変更・期限切れ・削除・参照不能時は新規接続を拒否し、既存接続を有限時間内に切断する。
 
 | 通信元 | 宛先 | 許可範囲 |
 | --- | --- | --- |
-| Runner API | Session Pod | 対象セッションの制御接続 |
-| Runner API | Conversation Store | 会話・実行状態の保存 |
-| Runner API / Controller | Kubernetes API | 各RBACで限定された操作 |
-| Session Pod | GitHub Proxy | 認可済みRepository・操作 |
-| Session Pod | Web Proxy | 検索・公開ページ・パッケージ取得 |
-| Session Pod | Model Proxy | 認可済み推論 |
-| Node Proxy | Identity Issuer / Policy Store | ノードに許された認証・認可情報 |
-| Session Pod | Runner API / DB / Kubernetes API / 他Session / 外部ネットワーク | 新規接続を拒否 |
+| Runner API | Session Pod | 対象UIDへの認可済み双方向制御接続 |
+| Runner API | Conversation Store / Auth Broker | 会話永続化・既存認証 |
+| Runner API / Controller | Kubernetes API | 限定RBAC |
+| Node Proxy / Issuer | Kubernetes API | 身元・CodexSession認可の限定参照 |
+| Node Proxy | Identity Issuer / 対象Node Proxy | 認証済み証明書発行・mTLS |
+| Session Pod | 公開インターネット | GitHub、ChatGPT、公開Web、パッケージ等 |
+| Session Pod | 指定DNS | 必要な名前解決のみ |
+| Session Pod | Runner API / DB / Kubernetes API / 他Session / ノード・内部ネットワーク | 新規接続拒否 |
 
-表は新規接続の方針であり、許可済み接続の応答と明示的に必要な基盤通信は別途定義する。DNSは必要最小限とし、任意の外部DNS・DoH・直接IP・IPv6・ホスト/メタデータ・同一ノード経路を含む迂回を遮断する。Kubernetes NetworkPolicyの適用例外（ノード通信等）をCNI/ホスト側の強制で補う。NetworkPolicyが実際に有効なCNIを必須とする。
+許可済み接続への応答は別扱いとする。公開egressは実際の宛先IPとルーティングで制御し、DNS再解決・redirect・直接IP・IPv6・同一ノード・Service DNAT・ホスト/メタデータ・クラスタ/組織内部CIDR等の迂回を遮断する。IPv6を安全に制御できない場合は拒否する。公開IPで到達できる管理サービスも除外する。NetworkPolicyのノード通信等の例外はCNI/ホスト側で補う。公開egressを許可する以上、DoHや外部中継を介した公開サービスへの情報送信、L7操作の一律制限は保証しない。
 
 ## 6. AI実行環境とライフサイクル
 
-- 1 Conversationにつき最大1アクティブCodexSession、1 Sessionにつき最大1 Pod、1 turnのみ同時実行する。
-- 管理領域、認証・Proxy領域、非信頼実行領域をNamespace/RBACで分離する。Session PodにはgVisor等のSandbox Runtime、Restricted Pod Security、non-root、seccomp、capability drop ALL、no privilege escalation、read-only root filesystem、リソース上限を適用する。
-- hostNetwork、hostPID、hostIPC、hostPath、特権コンテナ、ServiceAccount Tokenの自動マウント、共有書き込み領域は禁止する。Session PVCと必要最小限の一時領域だけ書き込み可能とする。
-- ControllerはPodの起動前から隔離を適用し、Identity、認可、強制経路が整うまでRunner APIへReadyを返さない。隔離不能なら実行しない。
-- runner-agentは非信頼Pod内でCodex App Serverをstdio JSON-RPCで起動し、initialize、thread/startまたはthread/resume、turn/start、承認、ストリーミングを仲介する。管理用Tokenや外部資格情報は持たない。
-- Runner APIはメッセージを永続化し、FIFOキューから原子的にclaimする。Runner APIが対象Podへの認証済み制御接続を開始し、コマンド送信とイベント受信を行う。Session Podからの新規管理接続を許可しない。イベントのRun/Session所有関係、順序、サイズを検証し、Podが送信する内容を管理権限の証明として扱わない。
-- Idle時は実行中・承認待ちでないPodを停止する。PVCと会話履歴は保持する。次のメッセージで新しいPod UIDとIdentityを発行して再開する。削除時は認可・ルート・資格情報を失効させる。
+- 1 Conversationにつき最大1アクティブSession、1 Sessionにつき最大1 Pod、同時1 turn。
+- 管理・認証・非信頼実行領域をNamespace/RBACで分離。gVisor、Restricted Pod Security、non-root、seccomp、capability drop ALL、no privilege escalation、read-only root filesystem、リソース上限を必須とする。
+- hostNetwork/hostPID/hostIPC/hostPath/特権コンテナ/ServiceAccount Token自動マウント/共有書込みを禁止。Session PVCと必要最小限の一時領域のみ書込み可能。
+- ControllerはPod起動前から隔離を適用し、Identity・認可・制御経路が整うまでReadyにしない。隔離不能なら実行しない。
+- runner-agentはCodex App Serverをstdio JSON-RPCで起動し、initialize、thread/start・resume、turn/start、承認、ストリームを仲介する。
+- Runner APIはMessage/Runを保存しFIFOから原子的claim。対象Pod UIDに固定された双方向制御接続で指示、イベント、承認、heartbeat、ChatGPT認証更新を扱う。Sessionから管理APIへの新規接続を禁止。Run/Session所有関係、順序、サイズを検証し、Token更新は対象ユーザー・Sessionに限定しレート制限する。
+- Idle時は実行中・承認待ちでないPodを停止。PVCと会話履歴を保持。再開時は新Pod UIDとIdentityを発行。停止・削除前に認可を失効させる。
 
-CodexSession CRDはconversationId、desiredState、idleTimeoutSeconds、sessionData、execution、repository、permissionsを持つ。permissionsは管理側が確定した操作範囲とし、Secret名・Tokenは含めない。statusにはphase（Suspended/Starting/Ready/Busy/WaitingForApproval/Failed/Terminating）、threadId、podName、workspaceClaim、lastActivityAt、observedGeneration、conditionsを保持する。
+CodexSessionはconversationId、desiredState、idleTimeoutSeconds、sessionData、execution、repository、permissionsをspecに持つ。statusにはphase、threadId、podName、workspaceClaim、lastActivityAt、observedGeneration、conditions、authorizationを保持する。phaseはSuspended/Starting/Ready/Busy/WaitingForApproval/Failed/Terminating。
 
-## 7. 外部サービスProxy
+## 7. 外部サービスと資格情報
 
-### 7.1 GitHub Proxy
+### 7.1 GitHub
 
-GitHub AppのRepository限定・短命installation tokenをProxyだけが取得する。AIは標準git/gh互換インターフェース、または限定された操作APIを利用する。Tokenを返却するcredential helperは禁止する。Git smart HTTPの転送ではpush対象refを検証するか、同等の強制可能なRepository rulesetと組み合わせる。
+既存のChatGPT/Codex連携または既存Git認証経路を維持し、独自GitHub ProxyやGitHub App秘密鍵を追加しない。公開/非公開リポジトリの読み取りと、既存環境で利用可能なpush・PR操作を維持する。非公開リポジトリへのアクセスがChatGPT GitHub App由来か、Gitの資格情報由来かは本書では断定しない。GitHub連携での参照とローカルgit clone/pushを区別して受入試験する。
 
-セッションごとにRepository、許可操作、専用ブランチprefix、PR baseを固定する。clone、fetch、commit、許可ブランチへのpush、PR作成・更新は自律的に実行可能とする。main等の保護ブランチへの直接push、他Sessionのブランチ書き込み、任意Repository、merge、破壊的操作は拒否または別途人間が認可する。GitHub Actions経由の権限昇格やSecret流出を防ぐため、非信頼PRで特権workflowを実行しない。Proxyの資格情報や上流の認証ヘッダーは応答・ログに含めない。
+現行credentialsRef/GIT_AUTH_TOKENは既存Git認証で必要な場合に限る。不要と確認できた環境では設定しない。必要な場合は最小権限・短命化し、管理用資格情報とは区別した明示的な例外として扱う。GitHub側の実効権限・rulesetで保護ブランチ、merge、破壊的操作を制限する。独自Proxyなしでは任意Repositoryや操作をアプリ側で強制制限できるとは主張しない。非信頼PRで特権workflowを実行しない。
 
-### 7.2 Web Proxy
+### 7.2 Web
 
-検索エンジンの検索APIと公開Webページの取得を提供する。必要なパッケージ取得も許可済みの取得経路で提供する。任意のHTTP CONNECTや未検証の汎用トンネルは提供しない。公開HTTPS宛先のみを許可し、DNS解決結果の検証と接続先固定、リダイレクトの再検証、プライベート・予約済みIP、メタデータAPI、クラスタ内部宛先の拒否を行う。取得サイズ、時間、回数、並列数を制限する。検索語やURLによるデータ送信は可能であるため、機密Repositoryの外部通信はユーザーの権限設定に従う。
+専用Web Proxyを設けない。Session Podから公開宛先へのWeb検索、ページ取得、パッケージ取得を許可する。内部宛先へのアクセスは第5節で遮断する。検索APIキーや独自検索サービスは追加しない。外部送信や取得内容の安全性は保証しない。
 
-### 7.3 Model Proxy
+### 7.3 モデル
 
-OpenAI等への推論リクエストを代理する。API Keyまたは対応するユーザー認証は信頼領域で管理し、Session Podに実資格情報を渡さない。利用者・Session・モデル・予算を認可し、推論ストリーミングを中継する。Codex App Serverの接続先変更とAPI互換性を満たすこと。ChatGPTアカウント認証を外部化できない方式は有効化しない。認証方式ごとに公式に対応する接続方式を検証し、失敗時にToken注入へフォールバックしない。
+既存のChatGPTサブスクリプション認証（デバイス認証、Auth Broker、chatgptAuthTokens）を維持する。Refresh Tokenと暗号化鍵は信頼領域で管理し、必要な短命Access Tokenのみ対象SessionのApp Serverへ渡す。更新要求と応答はRunner APIが開始した双方向制御接続に移す。管理APIへの直接接続を開けない。Access Tokenのログ・永続化を避けるが、非信頼Pod内での窃取・再利用リスクは残る。
+
+初期構成にはModel Proxyを設けず、新規OpenAI APIキー・従量課金への切替を要求しない。将来、既存サブスクリプション・ツール連携と更新処理を実サービスで維持でき、Token隔離の効果を確認できた場合のみ別設計として検討する。独自モデル予算・リクエスト単位認可は基本構成の保証外。
+
+### 7.4 Secretの構成
+
+| Secret / キー | 方針 |
+| --- | --- |
+| codex-runner-tokens / api-token | Sessionへの注入を廃止。旧内部APIを完全移行後にキーを削除 |
+| codex-runner-tokens / agent-token | Sessionへの注入を廃止。既存認証エージェント等の利用が残る間は信頼領域に保持 |
+| codex-runner-tokens / runner-auth-encryption-key | 既存Auth Broker用に維持 |
+| codex-runner-chatgpt-auth | 暗号化済みChatGPT認証情報を維持 |
+| codex-runner-tokens / libsql-auth-token | DB認証を利用する場合は維持 |
+| GitHub credentialsRef Secret | 既存Git認証で必要な場合のみ維持 |
+| codex-identity-signing-root | 新規：ca.crt、ca.key、bundle.crt。Issuer専用 |
+| codex-identity-issuer-tls | 新規：tls.crt、tls.key。Issuer HTTPS用 |
+| GitHub App秘密鍵 / Brave Search APIキー / OpenAI APIキー | 基本構成で新規追加しない |
+
+公開信頼バンドルはConfigMap等で配布する。Node ProxyのAudience限定投影ServiceAccount TokenはKubernetesが発行・更新し、手動の固定Secretを追加しない。ワークロード証明書・秘密鍵はNode Proxyが保持し、PodごとのSecretは作らない。SessionのServiceAccount Tokenは自動マウントしない。既存Secretのオブジェクトごとの削除は残存利用者を確認してから行う。
 
 ## 8. APIとデータ
 
@@ -144,7 +153,7 @@ OpenAI等への推論リクエストを代理する。API Keyまたは対応す�
 | Run | id, conversation_id, message_id, thread_id, status, started_at, completed_at, error_code, error_message |
 | Event | id, run_id, sequence, event_type, payload, created_at |
 | Approval | id, run_id, request_id, action_type, summary, status, response, created_at, resolved_at |
-| SessionPolicy | session, pod_uid, grants, version, expires_at |
+| CodexSession.status.authorization | session_uid, pod_uid, node_uid, service_account_uid, grants, observed_generation, version, expires_at, revoked |
 | SecurityAudit | timestamp, source_identity, destination_identity, operation, decision, reason, request_id |
 
 Messageはconversation_idとsequenceを一意とし、client_message_idで冪等に処理する。Runの状態はqueued/running/waiting_approval/completed/failed/interruptedとする。永続化を先に行い、SSE再接続で必要な履歴を復元する。SecurityAuditには秘密、検索語や本文等の機密データを無条件に保存しない。保管期間・アクセス権を設定する。
@@ -153,38 +162,41 @@ Messageはconversation_idとsequenceを一意とし、client_message_idで冪等
 
 | 障害 | 挙動 |
 | --- | --- |
-| Node Proxy / CNI | 直接通信へフォールバックせず拒否 |
-| Identity Issuer / Policy Store | 新規認証・認可に失敗したら拒否。既存接続も期限や失効に従い切断 |
-| Runner API / Conversation Store | 永続化できない実行を開始せず、再接続・冪等処理で復旧 |
+| Node Proxy / CNI | 管理経路の直接通信へフォールバックしない。隔離が不成立ならSessionを停止 |
+| Identity Issuer / 認可参照 | 新規認証・認可を拒否。既存接続も期限・失効に従い切断 |
+| Runner API / DB | 永続化できない実行を開始せず、再接続・冪等処理で復旧 |
 | Controller | 再起動後reconcile。多重Podを作らない |
-| Session Pod | 新しいIdentityで再作成。PVCからthread/resume |
-| 外部Proxy / 資格情報期限切れ | 操作を失敗させ、信頼領域で再取得。AIへ資格情報を渡さない |
+| Session Pod | 新Identityで再作成しPVCからresume |
+| Auth Broker / 外部サービス | 認証更新失敗時は操作失敗。管理TokenやAPIキーの追加注入へフォールバックしない |
 
-外部書き込みの結果が不明な場合は無条件再試行せず、冪等性または上流の状態確認によって二重実行を防ぐ。DB/PVCのバックアップ・復元、CA鍵の保護・ローテーション、監査ログ、利用量とリソース上限を運用要件とする。
+外部書込み結果不明時は無条件再試行しない。DB/PVCバックアップ、CA鍵保護・ローテーション、監査ログ、リソース上限を運用要件とする。
 
 ## 10. 実装・受入条件
 
-全コンポーネントのコード、Controller統合、デプロイマニフェスト、コンテナイメージ、CI、E2Eを揃える。次を満たさない構成を本番のゼロトラスト実行環境として有効化してはならない。
+以下は設計の採用方針ではなく、本番有効化の必須合格条件。単一ノードと複数ノードの実クラスタ相当環境で検証する。
 
 | 検証 | 合格条件 |
 | --- | --- |
-| Workload Identity | 他Pod/他Node/削除済みPodのIdentityを取得・偽装できない |
-| mTLS | 不正CA、期限切れ、別Identity、平文接続を拒否 |
-| CNI/NetworkPolicy | 同一・異なるノード、直接IP、IPv6、DNS、ホスト、メタデータ経由の迂回を拒否 |
-| Authorization | 別Session、未許可Repository、保護branch、merge、DB/K8sを拒否。失効済み接続を切断 |
-| Secretless | env、proc、ファイル、PVC、ログ、Proxy応答に実資格情報がない |
-| Sandbox | ホスト・他Session・共有データへのアクセスを拒否し、リソース上限が機能する |
-| 正常系 | 会話、再開、検索、取得、編集、ビルド、テスト、Git push、PR作成/更新、モデル推論が動作 |
-| 障害系 | Proxy/CNI/Issuer/Policyの停止・期限切れでFail Closed、復旧時も権限逸脱なし |
+| Unix Socket | 非Runner API Pod・別プロセスの偽装を拒否。複数レプリカの識別・再配置・再起動を確認 |
+| Workload Identity / mTLS | 他Pod・他Node・旧UIDの偽装、不正CA、期限切れ、別Identity、平文を拒否。同一ノードも認可 |
+| CodexSession認可 | status更新権限、単調version、UID束縛、失効後再認可禁止、旧世代拒否、既存接続切断 |
+| CNI / NetworkPolicy | 同一・異なるノード、直接IP、IPv6、DNS、DNAT、ホスト・メタデータ経由の内部アクセスを拒否し公開egressは動作 |
+| 資格情報 | Sessionに管理用固定Token、Refresh Token、CA鍵、DB資格情報、Kubernetes API Tokenがない。Access Token例外と任意Git認証を明示 |
+| Sandbox | ホスト・他Session・共有データへのアクセス拒否、リソース上限 |
+| ChatGPT | 現行サブスクリプションで実推論、更新、再開、既存ツール連携が動作。APIキー課金を要求しない |
+| GitHub | 実際の認証経路を秘密値を出さず特定し、既存の非公開repo参照・clone/fetch・push/PR操作の利用範囲を維持。保護ブランチ等の実効制限を確認 |
+| 正常系 | 会話、承認、イベント、heartbeat、検索、取得、編集、ビルド、テスト |
+| 障害系 | Proxy/CNI/Issuer/認可/認証更新障害時にFail Closed。復旧時も権限逸脱なし |
 
-実クラスタに相当する複数Nodeの環境で正常系と攻撃想定E2Eを実行する。単体テストのみでは通信経路の強制・隔離の成立を証明したことにはならない。
+独自外部Proxyの削除や認可統合は設計上の決定であり、実サービスでの検証済みという意味ではない。既存のGitHub認証経路は実機で確認する。完全Secretless、公開宛先へのデータ流出防止、外部L7操作の全面的な強制制限は本構成の保証外とする。
 
 ## 11. 参考資料
 
+- [既存のCodex認証](codex-authentication.md)
+- [既存のリポジトリ初期化](repository-workspace-bootstrap.md)
 - [Kubernetes ServiceAccount](https://kubernetes.io/docs/concepts/security/service-accounts/)
 - [Kubernetes NetworkPolicy](https://kubernetes.io/docs/concepts/services-networking/network-policies/)
-- [Pod Security Standards](https://kubernetes.io/docs/concepts/security/pod-security-standards/)
+- [Kubernetes Pod Security Standards](https://kubernetes.io/docs/concepts/security/pod-security-standards/)
 - [SPIFFE](https://spiffe.io/)
 - [TLS 1.3 (RFC 8446)](https://www.rfc-editor.org/rfc/rfc8446)
 - [gVisor](https://gvisor.dev/)
-- [GitHub Apps](https://docs.github.com/en/apps)
