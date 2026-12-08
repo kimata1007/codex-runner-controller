@@ -47,7 +47,7 @@ func policyFixtures(now time.Time) []client.Object {
 		&v1alpha1.SessionPolicy{
 			ObjectMeta: metav1.ObjectMeta{Name: string(w.PodUID), Namespace: testPolicyNamespace},
 			Spec: v1alpha1.SessionPolicySpec{Workload: w, Version: 1, ExpiresAt: metav1.NewTime(now.Add(4 * time.Minute)),
-				Grants: []v1alpha1.NetworkGrant{{Source: string(testSessionIdentity), Destination: "spiffe://codex.local/proxy/model", Protocol: "tcp", Port: 8080}},
+				Grants: []v1alpha1.NetworkGrant{{Source: "spiffe://codex.local/system/runner-api", Destination: string(testSessionIdentity), Protocol: "tcp", Port: 8080}},
 			},
 		},
 		&corev1.Pod{
@@ -92,8 +92,8 @@ func TestPolicyStoreMatchesLivePodAndGrants(t *testing.T) {
 	if err != nil || policy.Identity != testSessionIdentity || policy.Version != 1 {
 		t.Fatalf("Lookup returned %+v, %v", policy, err)
 	}
-	if !policy.Policy.Allows(testSessionIdentity, "spiffe://codex.local/proxy/model", 8080, now) ||
-		policy.Policy.Allows(testSessionIdentity, "spiffe://codex.local/proxy/github", 8080, now) {
+	if !policy.Policy.Allows("spiffe://codex.local/system/runner-api", testSessionIdentity, 8080, now) ||
+		policy.Policy.Allows(testSessionIdentity, "spiffe://codex.local/system/runner-api", 8080, now) {
 		t.Fatal("policy did not apply the exact registered grant")
 	}
 }
@@ -132,7 +132,7 @@ func TestPolicyStoreDeniesMissingOrChangedWorkload(t *testing.T) {
 			return o
 		},
 		"grant for another session": func(o []client.Object) []client.Object {
-			o[0].(*v1alpha1.SessionPolicy).Spec.Grants[0].Source = "spiffe://codex.local/session/test/pod/other-pod"
+			o[0].(*v1alpha1.SessionPolicy).Spec.Grants[0].Destination = "spiffe://codex.local/session/test/pod/other-pod"
 			return o
 		},
 	}
