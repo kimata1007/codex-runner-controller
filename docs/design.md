@@ -41,7 +41,7 @@
 - spiffe://codex.local/session/conversation-001/pod/PodUID（正規化UID）
 
 1. Controllerが認可済みCodexSessionからPodと専用ServiceAccountを作る。Pod UID、Node UID、ServiceAccount UID、所有関係はKubernetes APIを正本とする。
-2. 信頼されたCNI連携がPodのNetwork Namespace、veth、接続世代をPod UIDと結びつける。
+2. 信頼されたCNI連携がRunner APIとSession PodのNetwork Namespace、veth、接続世代をそれぞれのPod UIDと結びつける。
 3. Node ProxyはAudience限定の投影ServiceAccount TokenでIssuerに接続する。IssuerはTokenReviewとライブなPod/Node/ServiceAccount/DaemonSet・所有関係、対象ワークロードの有効な認可を検証する。
 4. Node Proxyはワークロードごとに秘密鍵を生成しCSRを送る。Issuerは自己申告SANを信用せず検証済み情報からIdentityを構成する。
 5. Node Proxyが証明書・鍵をPod外に保持する。初期TTLは5分、認可期限を超えず、期限前に更新する。CA鍵はIssuerに隔離する。
@@ -51,13 +51,13 @@ IP、自己申告ヘッダー、Session IDだけでは認証しない。Runner A
 
 ## 4. Node Proxyと通信経路
 
-Node Proxyは各対象ノードにDaemonSetとして1つ配置する。Runner APIはCNIにメッセージを送るのではなく、同一ノードのNode Proxyの専用Unix Domain Socket（例: /run/codex-node/runner-api.sock）に明示的に接続し、対象Pod UIDを指定する。通常のTCP通信の透過捕捉ではない。
+Node Proxyは各対象ノードにDaemonSetとして1つ配置する。Runner APIは対象Session Podの制御用IP・TCPポートに通常のTCP接続を開始する。CNIプラグインが事前に設定したノード側のカーネル通信制御が、この制御接続を透過的に捕捉し、同一ノードの送信側Node Proxyへ転送する。Runner APIはCNIやNode Proxy専用の接続口へ明示的にメッセージを送らない。Runner APIはKubernetes APIから取得した認可済み対象Pod UIDと宛先を対応付け、制御接続を対象UIDに束縛する。
 
-ソケットは信頼領域だけに限定してマウントし、専用ディレクトリ・所有権・モード、Pod admission/RBACで保護する。Session PodにはhostPathを許可しない。Node Proxyは実際の接続元をOSのpeer credentials等と信頼できるPod所属情報に結びつけ、ライブなRunner API PodのUIDと所有関係を検証する。単に同一ノードにRunner APIが存在することやソケットパスを知っていることを認証としない。複数レプリカを一意に識別できない場合は拒否する。実際の接続元との結合は受入条件である。
+Runner APIのPodネットワーク接続時にもCNI連携を適用する。ノード側の信頼されたNetwork Namespace、vethの接続世代、元の宛先IP・ポートとフローを結びつけ、Node Proxyが実際の送信元Pod UIDをライブなKubernetes APIのPod/Deployment/ServiceAccount/Node情報と照合する。送信元IPのみ、自己申告ヘッダー、単なる同一ノード上のRunner APIの存在を認証根拠としない。複数レプリカも接続元Pod UIDごとに識別する。捕捉用TCP入口への直接接続、送信元偽装、捕捉を経ないSession制御ポートへの到達、宛先のIP再利用による別UIDへの誤接続を拒否する。Node Proxy自身の中継通信は再捕捉しないよう信頼されたノード側で区別する。接続元や対象UIDを検証できなければFail Closedとする。Runner APIとNode Proxy間の専用Unix Domain SocketおよびそのためのhostPath共有は設けない。CNI/Node Proxy自体のノード統合に必要なマウントと権限は別途最小化する。
 
 | 内部機能 | 責務 |
 | --- | --- |
-| Local Control Listener | Unix Socketの接続元と対象Pod UIDを検証 |
+| Traffic Interceptor / TCP Listener | CNI/カーネルで捕捉されたTCPフローの送信元Pod UID、元の宛先、対象Pod UIDを検証 |
 | Identity Resolver | ライブなPod UID・ノード配置と通信元を照合 |
 | Certificate Manager | ワークロード証明書・鍵の取得、更新、破棄 |
 | Authorization Engine | 送信元・宛先Identity、ポート、方向、期限の検証 |
@@ -177,7 +177,7 @@ Messageはconversation_idとsequenceを一意とし、client_message_idで冪等
 
 | 検証 | 合格条件 |
 | --- | --- |
-| Unix Socket | 非Runner API Pod・別プロセスの偽装を拒否。複数レプリカの識別・再配置・再起動を確認 |
+| TCP制御経路 | 透過捕捉、実送信元Pod UIDと元の宛先の結合、別Pod偽装・捕捉入口への直接接続・迂回・IP再利用の拒否。複数レプリカ、再配置、再起動、捕捉不能時のFail Closedを確認 |
 | Workload Identity / mTLS | 他Pod・他Node・旧UIDの偽装、不正CA、期限切れ、別Identity、平文を拒否。同一ノードも認可 |
 | CodexSession認可 | status更新権限、単調version、UID束縛、失効後再認可禁止、旧世代拒否、既存接続切断 |
 | CNI / NetworkPolicy | 同一・異なるノード、直接IP、IPv6、DNS、DNAT、ホスト・メタデータ経由の内部アクセスを拒否し公開egressは動作 |
