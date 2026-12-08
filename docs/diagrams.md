@@ -1,209 +1,374 @@
 # Codex Runner Controller アーキテクチャ図
-この文書は、C4モデルのLevel 1からLevel 3、および主要なメッセージ処理フローを示す。
-## 図の読み方
-抽象度が変わっても、次の要素は同じ名前と責務で引き継ぐ。
-- Mobile/Web Client
-- Runner API
-- Codex Session Runtime
-- Conversation Data
-- Session Pod
-- Codex Runner Controller
-- Codex App Server
-- libSQL
-- Session PVC
-Level 1では大きな境界だけを示す。Level 2ではその境界の内部にKubernetesのコンテナとデータストアを追加する。Level 3では、Session PodとRunner APIをそれぞれComponentへ分解する。親境界は消さず、分解対象の内部に子要素を追加する。
-MermaidのC4記法は現在もexperimental扱いであり、表示環境によって対応状況が異なる可能性がある。[Mermaid C4 diagrams](https://mermaid.js.org/syntax/c4.html)
+
+[design.md](design.md) の目標設計を示す。矢印は原則として新規接続を開始する方向であり、制御接続の応答は同一接続を使用する。公開egressと管理用mTLS経路を区別する。
+
 ## C4 Level 1: System Context
-Level 1では、ユーザー、クライアント、Runner API、セッション実行環境、会話データという製品上の大きな境界を固定する。
+
 ```mermaid
 C4Context
-title Level 1: Codex Runner Platform - System Context
-Person(user, "User", "Tailnetへ接続して会話や実装を指示するユーザー")
-System_Boundary(platform, "Codex Runner Platform") {
-    System(client, "Mobile/Web Client", "会話の作成、メッセージ送信、応答表示、承認操作")
-    System(runnerApi, "Runner API", "クライアントとKubernetes上のCodex実行環境を仲介するアプリケーションAPI")
-    System(sessionRuntime, "Codex Session Runtime", "会話単位のCodex実行環境を起動、継続、停止する")
-    System(conversationData, "Conversation Data", "会話、メッセージ、実行履歴、承認状態を保持する")
-}
-System_Ext(tailscale, "Tailscale", "Tailnet内の端末からプライベートに接続するネットワーク境界")
-System_Ext(openai, "OpenAI API", "Codex App Serverがモデル推論に使用する外部API")
-System_Ext(github, "GitHub", "実装対象のリポジトリとGitHub操作を提供する外部システム")
-Rel(user, client, "会話を操作する")
-Rel(client, tailscale, "Tailnet経由で接続する")
-Rel(tailscale, runnerApi, "プライベートな通信を許可する")
-Rel(client, runnerApi, "HTTPSとSSEで利用する")
-Rel(runnerApi, sessionRuntime, "セッションを起動、再開、停止する")
-Rel(runnerApi, conversationData, "メッセージと実行状態を保存する")
-Rel(sessionRuntime, conversationData, "セッション状態を参照する")
-Rel(sessionRuntime, openai, "Codex推論を実行する")
-Rel(sessionRuntime, github, "リポジトリを読み書きする")
+title Level 1: Codex Runner Platform
+Person(user, "User", "会話と権限設定")
+System(platform, "Codex Runner Platform", "隔離されたAI実行環境")
+System_Ext(tailscale, "Tailnet", "到達範囲を制限")
+System_Ext(chatgpt, "ChatGPT / Codex", "既存サブスクリプション認証・推論・利用可能なツール")
+System_Ext(github, "GitHub", "既存認証経路によるGit・PR")
+System_Ext(web, "Public Internet", "公開Web・パッケージ")
+Rel(user, platform, "ユーザー認証済み会話")
+Rel(user, tailscale, "接続")
+Rel(tailscale, platform, "到達範囲を制限")
+Rel(platform, chatgpt, "既存の認証・推論")
+Rel(platform, github, "既存のGitHubアクセス")
+Rel(platform, web, "公開egress")
 ```
-## C4 Level 2: Container
-Level 2では、Level 1の4つの主要な枠を維持し、その内部をKubernetesの実行単位へ分解する。
-- Codex Session Runtime
-  - Kubernetes API Server
-  - Codex Runner Controller
-  - Session Pod
-- Conversation Data
-  - libSQL
-  - Session PVC
+
+## C4 Level 2: Container View
+
 ```mermaid
 C4Container
-title Level 2: Codex Runner Platform - Container View
-Person(user, "User", "Tailnetへ接続して会話や実装を指示するユーザー")
-System_Ext(tailscale, "Tailscale", "Tailnet内のプライベートネットワーク")
-System_Ext(openai, "OpenAI API", "モデル推論を提供する外部API")
-System_Ext(github, "GitHub", "実装対象リポジトリを提供する外部システム")
-Container_Boundary(platform, "Codex Runner Platform") {
-    Container(client, "Mobile/Web Client", "Web or mobile client", "会話、ストリーミング表示、承認操作を提供する")
-    Container(runnerApi, "Runner API", "Application server", "メッセージを受け付け、会話を保存し、CodexSessionを管理する")
-    Container_Boundary(sessionRuntime, "Codex Session Runtime") {
-        Container(kubernetesApi, "Kubernetes API Server", "Kubernetes control plane", "CodexSession、Pod、PVCを管理するAPI")
-        Container(controller, "Codex Runner Controller", "Go, controller-runtime", "CodexSessionを監視してセッションPodをreconcileする")
-        Container(sessionPod, "Session Pod", "Kubernetes Pod", "runner-agentとCodex App Serverを会話単位で実行する")
-    }
-    Container_Boundary(conversationData, "Conversation Data") {
-        ContainerDb(libsql, "libSQL", "sqld, HTTP", "会話、メッセージ、Run、Approvalを永続化する")
-        ContainerDb(sessionPvc, "Session PVC", "Kubernetes PersistentVolumeClaim", "Codexのローカル履歴、CODEX_HOME、実装ワークツリーを保持する")
-    }
+title Level 2: Codex Runner Platform
+Person(user, "User", "会話・権限設定")
+System_Ext(chatgpt, "ChatGPT / Codex", "サブスクリプション")
+System_Ext(github, "GitHub", "Git・PR")
+System_Ext(web, "Public Internet", "公開Web・パッケージ")
+Container_Boundary(platform, "Kubernetes Cluster") {
+    Container(api, "Runner API", "Go", "ユーザー認証、FIFO、実行制御、SSE")
+    Container(broker, "Existing Auth Broker", "Go / auth agent", "ChatGPT認証・更新")
+    ContainerDb(db, "Conversation Store", "libSQL", "会話・Run・Event")
+    Container(controller, "Controller", "Go", "ライフサイクル・実効認可")
+    Container(kube, "Kubernetes API", "Kubernetes", "Pod UID・Node・ServiceAccount")
+    ContainerDb(session, "CodexSession CRD", "Kubernetes", "spec.permissions / status.authorization")
+    Container(issuer, "Identity Issuer", "Go / X.509", "短命証明書発行")
+    Container(np, "Node Proxy", "Go DaemonSet", "ローカル認証・L4認可・mTLS")
+    Container(cni, "CNI / NetworkPolicy", "Linux networking", "隔離と公開egress制御")
+    Container(runtime, "Session Pod", "gVisor", "非信頼agent・Codex・Shell")
+    ContainerDb(pvc, "Session PVC", "PVC", "履歴・ワークツリー")
 }
-Rel(user, client, "会話を操作する")
-Rel(client, tailscale, "Tailnetへ接続する")
-Rel(tailscale, runnerApi, "プライベート通信を許可する")
-Rel(client, runnerApi, "HTTPSとSSE")
-Rel(runnerApi, libsql, "会話とメッセージを読み書きする")
-Rel(runnerApi, kubernetesApi, "CodexSessionを作成、更新する")
-Rel(kubernetesApi, controller, "watchイベントを通知する")
-Rel(controller, kubernetesApi, "PodとPVCをreconcileする")
-Rel(controller, sessionPod, "Session Podを作成、削除する")
-Rel(sessionPod, runnerApi, "コマンド取得とイベント送信")
-Rel(sessionPod, sessionPvc, "履歴とワークスペースを保持する")
-Rel(sessionPod, openai, "Codex推論を実行する")
-Rel(sessionPod, github, "リポジトリを取得、更新する")
+Rel(user, api, "HTTPS/SSE")
+Rel(api, db, "永続化")
+Rel(api, broker, "認証・更新")
+Rel(broker, chatgpt, "認証")
+Rel(api, kube, "希望状態")
+Rel(controller, kube, "reconcile")
+Rel(controller, session, "実効認可・失効")
+Rel(kube, session, "CRD管理")
+Rel(np, kube, "Pod・認可参照")
+Rel(issuer, kube, "TokenReview・身元・認可")
+Rel(np, issuer, "証明書要求")
+Rel(api, cni, "対象Session宛の通常TCP接続")
+Rel(cni, np, "制御TCPの透過捕捉・送信元UIDと元宛先")
+Rel(np, runtime, "mTLS経由の制御接続と隔離された最終区間")
+Rel(runtime, pvc, "専用データ")
+Rel(runtime, cni, "公開egress")
+Rel(cni, chatgpt, "推論")
+Rel(cni, github, "既存Git経路")
+Rel(cni, web, "公開宛先への通信")
 ```
-## C4 Level 3-A: Session Pod Component View
-Level 3-Aは、Level 2のSession Podという枠を維持し、その内部をComponentへ分解する。
-- Session Pod
-  - runner-agent
-  - Codex App Server
-  - Workspace Adapter
-runner-agentとCodex App Serverは初期設計では同じコンテナ内のプロセスである。Workspace Adapterは、Git操作とワークスペース準備を担当する論理Componentとして表現する。
+
+Policy StoreはCodexSession内の論理機能であり、独立Pod/CRDではない。GitHub/Web/Modelの専用Proxyは基本構成に含めない。
+
+## C4 Level 3-A: Session Pod
+
 ```mermaid
 C4Component
-title Level 3-A: Session Pod - Component View
-Person(user, "User", "会話や実装を指示するユーザー")
-Container(client, "Mobile/Web Client", "Web or mobile client", "会話画面")
-Container(runnerApi, "Runner API", "Application server", "コマンドキューとイベントAPI")
-Container(controller, "Codex Runner Controller", "Go, controller-runtime", "Session Podのライフサイクルを管理する")
-ContainerDb(libsql, "libSQL", "sqld, HTTP", "会話と実行履歴")
-ContainerDb(sessionPvc, "Session PVC", "PersistentVolumeClaim", "Codex履歴とワークスペース")
-System_Ext(openai, "OpenAI API", "モデル推論を提供する")
-System_Ext(github, "GitHub", "リポジトリを提供する")
-Container_Boundary(sessionPod, "Session Pod") {
-    Component(runnerAgent, "runner-agent", "Long-running process", "App Serverを起動し、コマンド、イベント、heartbeat、承認を仲介する")
-    Component(codexAppServer, "Codex App Server", "Codex process", "thread/start、thread/resume、turn/start、ストリーミングを実行する")
-    Component(workspaceAdapter, "Workspace Adapter", "Git and filesystem adapter", "リポジトリと実装ワークツリーを準備する")
+title Level 3-A: Session Pod
+Container(np, "Node Proxy", "Go", "認可済み制御経路")
+Container(cni, "CNI / NetworkPolicy", "Linux", "隔離・公開egress")
+ContainerDb(pvc, "Session PVC", "PVC", "履歴とワークツリー")
+Container_Boundary(runtime, "Session Pod - Untrusted") {
+    Component(agent, "runner-agent", "Go", "双方向制御接続、イベント、認証更新")
+    Component(codex, "Codex App Server", "Codex", "会話・実行・短命Access Token")
+    Component(workspace, "Workspace Adapter", "Git/filesystem", "Gitと作業領域")
+    Component(shell, "Shell / Tools", "Process", "ビルド・テスト・Web")
 }
-Rel(user, client, "会話を操作する")
-Rel(client, runnerApi, "HTTPSとSSE")
-Rel(runnerApi, runnerAgent, "コマンドを渡しイベントを受け取る")
-Rel(controller, runnerAgent, "Podとして起動、停止する")
-Rel(runnerAgent, codexAppServer, "JSON-RPC over stdio")
-Rel(runnerAgent, sessionPvc, "CODEX_HOMEを読む、書く")
-Rel(workspaceAdapter, sessionPvc, "ワークツリーを読む、書く")
-Rel(workspaceAdapter, github, "clone、fetch、pushを実行する")
-Rel(codexAppServer, openai, "Responses APIへ推論を依頼する")
+Rel(np, agent, "隔離経路")
+Rel(agent, codex, "stdio JSON-RPC")
+Rel(codex, workspace, "Git操作")
+Rel(codex, shell, "コマンド実行")
+Rel(workspace, pvc, "読み書き")
+Rel(agent, pvc, "履歴")
+Rel(codex, cni, "推論")
+Rel(workspace, cni, "Git通信")
+Rel(shell, cni, "公開通信")
 ```
-## C4 Level 3-B: Runner API Component View
-Level 3-Bは、Level 2のRunner APIという枠を維持し、その内部をComponentへ分解する。Session Podは外部のコンテキストとして残す。
-- Runner API
-  - Auth Middleware
-  - Conversation API
-  - Message API
-  - Session Coordinator
-  - Event Gateway
-  - Approval API
-  - Conversation Store
+
+短命ChatGPT Access Tokenは明示的例外。管理用Token・Refresh Token・CA鍵・DB資格情報・ServiceAccount Tokenは配置しない。既存Git認証が必要な場合のみ最小権限の例外とする。
+
+## C4 Level 3-B: Runner API
+
 ```mermaid
 C4Component
-title Level 3-B: Runner API - Component View
-Person(user, "User", "Tailnetへ接続して利用するユーザー")
-Container(client, "Mobile/Web Client", "Web or mobile client", "会話画面")
-Container(controller, "Codex Runner Controller", "Go, controller-runtime", "CodexSessionをreconcileする")
-Container(sessionPod, "Session Pod", "Kubernetes Pod", "Codex App Serverを実行する")
-ContainerDb(libsql, "libSQL", "sqld, HTTP", "会話と実行履歴を保存する")
-Container(kubernetesApi, "Kubernetes API Server", "Kubernetes control plane", "CodexSessionを管理する")
-Container_Boundary(runnerApi, "Runner API") {
-    Component(authMiddleware, "Auth Middleware", "HTTP middleware", "Tailscale内からのアプリケーション要求を認証、認可する")
-    Component(conversationApi, "Conversation API", "HTTP API", "会話の作成と履歴取得を受け付ける")
-    Component(messageApi, "Message API", "HTTP API", "ユーザーメッセージを冪等に受け付ける")
-    Component(sessionCoordinator, "Session Coordinator", "Application service", "CodexSessionのdesiredStateとRunを管理する")
-    Component(eventGateway, "Event Gateway", "SSE and internal API", "runner-agentのイベントをクライアントへ配信する")
-    Component(approvalApi, "Approval API", "HTTP API", "承認要求への回答を受け付ける")
-    Component(conversationStore, "Conversation Store", "libSQL repository", "Conversation、Message、Run、Approvalを保存する")
+title Level 3-B: Runner API
+Container(client, "Mobile/Web Client", "Web", "会話")
+Container(kube, "Kubernetes API", "Kubernetes", "CodexSession")
+ContainerDb(db, "Conversation Store", "libSQL", "会話・実行状態")
+Container(np, "Local Node Proxy", "Go", "捕捉された制御TCPの中継")
+Container(cni, "CNI / Host interception", "Linux", "送信元Podと元宛先を結合")
+Container(broker, "Existing Auth Broker", "Go", "ChatGPT認証")
+Container_Boundary(api, "Runner API") {
+    Component(auth, "Auth Middleware", "Go", "認証・所有権")
+    Component(conversation, "Conversation / Message API", "HTTP", "冪等受付")
+    Component(queue, "Queue Worker", "Go", "FIFO claim")
+    Component(coordinator, "Session Coordinator", "Go", "Pod UIDに固定する双方向制御")
+    Component(policy, "Permission Manager", "Go", "ユーザー認可済み権限")
+    Component(events, "Event Gateway", "Go/SSE", "イベント検証")
+    Component(approval, "Approval API", "HTTP", "承認・拒否")
+    Component(store, "Conversation Repository", "Go", "永続化")
 }
-Rel(user, client, "会話を操作する")
-Rel(client, authMiddleware, "HTTPSとSSE")
-Rel(authMiddleware, conversationApi, "認証済み要求")
-Rel(authMiddleware, messageApi, "認証済み要求")
-Rel(authMiddleware, approvalApi, "認証済み要求")
-Rel(conversationApi, conversationStore, "会話を読む、書く")
-Rel(messageApi, conversationStore, "MessageとRunを保存する")
-Rel(messageApi, sessionCoordinator, "セッションを起動する")
-Rel(sessionCoordinator, kubernetesApi, "CodexSessionを作成、更新する")
-Rel(sessionCoordinator, conversationStore, "Run状態を更新する")
-Rel(sessionPod, eventGateway, "イベントとheartbeatを送信する")
-Rel(eventGateway, conversationStore, "イベントと応答を保存する")
-Rel(eventGateway, client, "SSEでストリーミングする")
-Rel(approvalApi, sessionCoordinator, "承認結果を渡す")
-Rel(controller, sessionPod, "Podを作成、削除する")
+Rel(client, auth, "HTTPS")
+Rel(auth, conversation, "認可済み要求")
+Rel(auth, policy, "権限設定")
+Rel(auth, approval, "承認")
+Rel(conversation, store, "会話・Message・Run")
+Rel(queue, store, "claim")
+Rel(queue, coordinator, "実行開始")
+Rel(policy, coordinator, "希望権限")
+Rel(coordinator, kube, "CodexSession更新・対象UID取得")
+Rel(coordinator, cni, "対象Session宛のTCP接続")
+Rel(cni, np, "透過捕捉")
+Rel(coordinator, broker, "Access Token取得・更新")
+Rel(approval, coordinator, "承認結果")
+Rel(coordinator, events, "同一制御接続のイベント")
+Rel(events, store, "永続化")
+Rel(events, client, "SSE")
+Rel(store, db, "保存")
 ```
-## シーケンス図: メッセージ受付からCodex応答まで
-このフローでは、Session Podが存在しない場合はControllerが作成し、存在する場合は再利用する。App Serverのthread/startとthread/resumeは、runner-agentが保存済みの状態を見て選択する。
+
+## C4 Level 3-C: Node Proxy
+
+```mermaid
+C4Component
+title Level 3-C: Node Proxy
+Container(api, "Runner API", "Go", "同一ノード")
+Container(cni, "CNI / Host interception", "Linux", "TCPフローとPod UIDを結合")
+Container(kube, "Kubernetes API", "Kubernetes", "ライブPodとCodexSession認可")
+Container(issuer, "Identity Issuer", "X.509/SPIFFE", "短命証明書")
+Container(peer, "Destination Node Proxy", "Go", "独立受信認可")
+Container(runtime, "Local Session Pod", "gVisor", "隔離された受信先")
+Container_Boundary(np, "Node Proxy") {
+    Component(listener, "Traffic Interceptor / TCP Listener", "TCP", "捕捉フロー・元宛先とPod UIDを検証")
+    Component(identity, "Identity Resolver", "Go", "Pod UID・配置を照合")
+    Component(cert, "Certificate Manager", "Go", "証明書・秘密鍵管理")
+    Component(authz, "Authorization Engine", "Go", "Identity・方向・期限")
+    Component(transport, "mTLS Transport", "TLS 1.3", "相互認証")
+    Component(audit, "Audit Logger", "Go", "監査")
+}
+Rel(api, cni, "対象Session宛TCP")
+Rel(cni, listener, "信頼された捕捉経路・元宛先")
+Rel(listener, identity, "検証した接続元")
+Rel(identity, kube, "Pod・所有関係")
+Rel(identity, authz, "Identity")
+Rel(identity, cert, "ワークロード")
+Rel(cert, issuer, "Attestation・CSR")
+Rel(authz, kube, "実効認可")
+Rel(authz, transport, "許可")
+Rel(cert, transport, "証明書")
+Rel(transport, peer, "mTLS")
+Rel(transport, runtime, "受信認可後の隔離経路")
+Rel(authz, audit, "認可結果")
+Rel(transport, audit, "接続・終了")
+```
+
+## Deployment View: 複数ノード
+
+```mermaid
+flowchart TB
+    Client["Mobile / Web Client"]
+    subgraph K8s["Kubernetes Cluster"]
+        subgraph Management["管理・認証領域（配置は例示）"]
+            C["Controller"]
+            K["Kubernetes API"]
+            CR[("CodexSession CRD")]
+            I["Identity Issuer"]
+            CA[("CA署名用Secret")]
+            TLS[("Issuer HTTPS Secret")]
+            DB[("Conversation Store")]
+            B["既存Auth Broker"]
+            AUTH[("暗号化済みChatGPT認証・暗号化鍵")]
+        end
+        subgraph A["Worker Node A"]
+            API["Runner API"]
+            Capture["CNI / カーネル TCP透過捕捉"]
+            NA["Node Proxy A"]
+            API -->|"対象Session宛TCP"| Capture --> NA
+        end
+        subgraph N["Worker Node B"]
+            NB["Node Proxy B"]
+            F["CNI / ホスト側通信制御"]
+            subgraph Sandbox["非信頼領域"]
+                P["Session Pod A / gVisor"]
+                Q["Session Pod B / gVisor"]
+                PV[("Session PVC A")]
+                QV[("Session PVC B")]
+                P --- PV
+                Q --- QV
+            end
+            NB -->|"隔離された受信経路"| F
+            F --> P
+            P -->|"公開egress"| F
+            Q -->|"公開egress"| F
+        end
+        API --> DB
+        API --> B
+        B --- AUTH
+        API --> K
+        C --> K
+        K --- CR
+        I --> K
+        I --- CA
+        I --- TLS
+        NA --> I
+        NB --> I
+        NA --> K
+        NB --> K
+        NA <-->|"TLS 1.3 / Runner API と SessionのIdentity"| NB
+        F --> E["既存CNI・ルーティング・NAT等"]
+    end
+    Client -->|"HTTPS/SSE"| API
+    E --> G["GitHub"]
+    E --> W["公開Web・パッケージ"]
+    E --> O["ChatGPT / Codex Backend"]
+    B -->|"既存認証"| O
+```
+
+Session A/B間およびSessionから管理サービスへの新規接続は禁止。公開egressではNode Proxy間のmTLSを通過しない。物理的な出口は既存クラスタ構成に従う。
+
+## Deployment View: 単一ノード
+
+```mermaid
+flowchart TB
+    subgraph N["単一 Worker Node"]
+        API["Runner API"] -->|"対象Session宛TCP"| S["CNI / カーネル透過捕捉"]
+        S --> NP["Node Proxy（1 Pod）"]
+        NP -->|"同一ノードmTLS・送信認可・受信認可"| NP
+        NP -->|"隔離経路"| P["Session Pod / gVisor"]
+        I["Identity Issuer"] -->|"証明書"| NP
+        K["Kubernetes API / CodexSession"] -->|"認可"| NP
+        P --> F["CNI / ホスト側通信制御"]
+    end
+    F --> E["既存外向きネットワーク"]
+    E --> X["GitHub・公開Web・ChatGPT"]
+```
+
+同一ノードでも認証・認可を省略しない。自己ノードへのmTLS接続を使う。Node Proxy停止時は制御経路を直接接続に切り替えない。
+
+## シーケンス: Workload Identityと実効認可
+
 ```mermaid
 sequenceDiagram
-    title Message processing and session activation
-    actor User
-    participant Client
-    participant Tailscale
-    participant RunnerAPI
-    participant LibSQL
-    participant KubernetesAPI
-    participant Controller
-    participant Kubelet
-    participant SessionPod
-    participant RunnerAgent
-    participant AppServer
-    participant OpenAI
-    User->>Client: メッセージを入力する
-    Client->>Tailscale: Tailnet経由で接続する
-    Tailscale-->>Client: アクセスを許可する
-    Client->>RunnerAPI: POST message
-    RunnerAPI->>LibSQL: MessageとRunを保存する
-    RunnerAPI->>KubernetesAPI: CodexSessionをActiveへ更新する
-    KubernetesAPI-->>Controller: CodexSession変更を通知する
-    Controller->>KubernetesAPI: Session Podを作成または再利用する
-    KubernetesAPI-->>Kubelet: Podの望ましい状態を伝える
-    Kubelet->>SessionPod: Podを起動する
-    SessionPod->>RunnerAgent: runner-agentを起動する
-    RunnerAgent->>AppServer: initializeとthread/startまたはthread/resume
-    AppServer-->>RunnerAgent: thread ready
-    RunnerAgent->>RunnerAPI: pending commandを取得する
-    RunnerAPI-->>RunnerAgent: messageとRun IDを返す
-    RunnerAgent->>AppServer: turn/start
-    AppServer->>OpenAI: Responses APIへ推論を依頼する
-    OpenAI-->>AppServer: ストリーミングイベント
-    AppServer-->>RunnerAgent: agentMessage deltaとturn completed
-    RunnerAgent-->>RunnerAPI: イベントと完了状態を送信する
-    RunnerAPI->>LibSQL: assistant messageとRunを完了する
-    RunnerAPI-->>Client: SSEで応答を配信する
-    Client-->>User: 応答を表示する
+    participant C as Controller
+    participant K as Kubernetes API / CodexSession
+    participant F as CNI
+    participant N as Node Proxy
+    participant I as Identity Issuer
+    C->>K: Pod・専用ServiceAccount作成
+    K-->>C: Pod UID・配置
+    C->>K: status.authorization登録
+    F->>F: UID・veth・接続世代を結合して隔離
+    N->>K: ライブなPod・実効認可を取得
+    N->>N: 秘密鍵とCSR生成
+    N->>I: Audience限定Token・CSR
+    I->>K: TokenReview・Pod/Node/SA・認可検証
+    K-->>I: 検証情報
+    I-->>N: 短命X.509証明書
+    N->>N: 証明書と秘密鍵をPod外に保持
+    Note over C,N: 隔離・認可・Identityが整うまでReadyにしない
 ```
-## 対応関係のルール
-- Level 1の枠はLevel 2でも残す。
-- Level 2で追加するKubernetesリソースは、Level 1のCodex Session Runtimeの内部に置く。
-- Level 2で追加する永続化リソースは、Level 1のConversation Dataの内部に置く。
-- Level 3では、分解対象の枠を残したままComponentを追加する。
-- Session PodとRunner APIは責務が異なるため、Level 3を2枚に分ける。
-- 名前を変更して別の要素に見せない。責務を変更する場合は設計変更として記録する。
-- MermaidのC4図でレイアウトが崩れる場合も、要素を削除せず、境界の宣言順と関係の向きを調整する。
+
+## シーケンス: 会話と認証更新
+
+```mermaid
+sequenceDiagram
+    actor U as User
+    participant A as Runner API
+    participant D as Conversation Store
+    participant K as Kubernetes API / Controller
+    participant B as Existing Auth Broker
+    participant CF as CNI / Host TCP Capture
+    participant N1 as Source Node Proxy
+    participant N2 as Destination Node Proxy
+    participant R as runner-agent
+    participant X as Codex App Server
+    participant F as CNI / Host Egress
+    participant O as ChatGPT Backend
+    U->>A: メッセージ
+    A->>D: 永続化・FIFO claim
+    A->>K: SessionをActiveへ
+    K-->>A: Ready・対象Pod UID
+    A->>CF: 対象Session IP・ポートへのTCP接続
+    CF->>N1: 透過捕捉・実送信元UIDと元宛先
+    N1->>N1: 実接続元の認証・送信認可
+    N1->>N2: TLS 1.3相互認証
+    N2->>R: 受信認可済み双方向制御接続
+    A->>B: 対象ユーザーのAccess Token取得
+    B-->>A: 短命Access Token
+    A->>R: 同じ制御接続でTokenと実行指示
+    R->>X: chatgptAuthTokens・stdio JSON-RPC
+    X->>F: 推論要求
+    F->>O: 既存サブスクリプション認証
+    O-->>X: 推論ストリーム（egress経由）
+    X-->>R: Token更新要求
+    R-->>A: 元の制御接続で更新要求
+    A->>B: 対象Session認可・Token更新
+    B-->>A: 短命Access Token
+    A->>R: 元の制御接続で更新応答
+    R->>X: 更新応答
+    X-->>R: イベント・完了
+    R-->>A: 元の制御接続でイベント
+    A->>D: 検証・永続化
+    A-->>U: SSE
+```
+
+図中のRunner APIとrunner-agent間のメッセージはすべて確立済みNode Proxy経路を通る。Refresh Tokenは渡さない。
+
+## シーケンス: 公開egress
+
+```mermaid
+sequenceDiagram
+    participant X as Session Pod
+    participant F as CNI / Host Egress
+    participant G as GitHub
+    participant W as Public Web
+    participant O as ChatGPT Backend
+    X->>F: 外部接続
+    F->>F: 内部・管理宛先拒否、公開宛先判定
+    alt 既存Git認証経路
+        F->>G: Git・PR（既存権限）
+        G-->>X: 結果（egress経由）
+    else Web・パッケージ
+        F->>W: 公開通信
+        W-->>X: 取得結果（egress経由）
+    else 推論・既存ツール連携
+        F->>O: ChatGPT通信
+        O-->>X: 結果（egress経由）
+    end
+```
+
+GitHub連携がChatGPT側のツール経由である場合、GitHubへの直接接続ではなくChatGPT側が処理する。実際の経路は受入試験で識別する。
+
+## シーケンス: 権限失効・停止
+
+```mermaid
+sequenceDiagram
+    participant A as Runner API
+    participant C as Controller
+    participant K as Kubernetes API / CodexSession
+    participant N as Node Proxy
+    participant I as Identity Issuer
+    A->>K: Suspend/Delete要求
+    C->>K: 旧Pod UIDの認可失効・version更新
+    N->>K: 認可再検証
+    N->>N: 新規拒否・既存接続切断
+    I->>K: 発行時の認可再検証
+    I->>I: 失効UIDの発行拒否
+    C->>K: Pod削除
+    N->>N: ルート・鍵破棄
+    Note over C,K: PVC・会話履歴を保持
+```
+
+## 図の整合性と保証範囲
+
+- 独立SessionPolicy CRDと専用外部サービスProxyを配置しない。
+- 管理経路のmTLS終端はNode Proxy。Runner APIのTCP制御接続はCNIが設定したカーネル側で透過捕捉し、ローカル区間はOS/CNIで隔離する。Runner APIとNode Proxy間にUnix Domain Socketや専用hostPath共有を設けない。
+- 公開egressは許可するため、外部へのデータ送信や短命Access Token窃取・再利用を完全には防げない。
+- 既存のGitHub実効権限を超える操作認可は保証しない。
+- C4図の表示はMermaidの対応状況に依存する。[Mermaid C4 diagrams](https://mermaid.js.org/syntax/c4.html)
