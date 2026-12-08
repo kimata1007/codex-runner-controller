@@ -1,5 +1,9 @@
 # Changelog
 
+## [v0.0.20](https://github.com/kimata1007/codex-runner-controller/compare/v0.0.19...v0.0.20) - 2026-12-08
+
+- Define zero-trust AI execution architecture by @kimata1007 in https://github.com/kimata1007/codex-runner-controller/pull/140
+
 ## [v0.0.19](https://github.com/kimata1007/codex-runner-controller/compare/v0.0.18...v0.0.19) - 2026-11-25
 
 - Mermaid の図を SVG 画像に変換するときに配色を保持する by @kimata1007 in https://github.com/kimata1007/codex-runner-controller/pull/142
