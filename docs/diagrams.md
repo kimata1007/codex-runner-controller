@@ -54,7 +54,8 @@ Rel(kube, session, "CRD管理")
 Rel(np, kube, "Pod・認可参照")
 Rel(issuer, kube, "TokenReview・身元・認可")
 Rel(np, issuer, "証明書要求")
-Rel(api, np, "Unix Domain Socket")
+Rel(api, cni, "対象Session宛の通常TCP接続")
+Rel(cni, np, "制御TCPの透過捕捉・送信元UIDと元宛先")
 Rel(np, runtime, "mTLS経由の制御接続と隔離された最終区間")
 Rel(runtime, pvc, "専用データ")
 Rel(runtime, cni, "公開egress")
@@ -100,7 +101,8 @@ title Level 3-B: Runner API
 Container(client, "Mobile/Web Client", "Web", "会話")
 Container(kube, "Kubernetes API", "Kubernetes", "CodexSession")
 ContainerDb(db, "Conversation Store", "libSQL", "会話・実行状態")
-Container(np, "Local Node Proxy", "Go", "専用Unix Socket")
+Container(np, "Local Node Proxy", "Go", "捕捉された制御TCPの中継")
+Container(cni, "CNI / Host interception", "Linux", "送信元Podと元宛先を結合")
 Container(broker, "Existing Auth Broker", "Go", "ChatGPT認証")
 Container_Boundary(api, "Runner API") {
     Component(auth, "Auth Middleware", "Go", "認証・所有権")
@@ -121,7 +123,8 @@ Rel(queue, store, "claim")
 Rel(queue, coordinator, "実行開始")
 Rel(policy, coordinator, "希望権限")
 Rel(coordinator, kube, "CodexSession更新・対象UID取得")
-Rel(coordinator, np, "Unix Domain Socket")
+Rel(coordinator, cni, "対象Session宛のTCP接続")
+Rel(cni, np, "透過捕捉")
 Rel(coordinator, broker, "Access Token取得・更新")
 Rel(approval, coordinator, "承認結果")
 Rel(coordinator, events, "同一制御接続のイベント")
@@ -136,19 +139,21 @@ Rel(store, db, "保存")
 C4Component
 title Level 3-C: Node Proxy
 Container(api, "Runner API", "Go", "同一ノード")
+Container(cni, "CNI / Host interception", "Linux", "TCPフローとPod UIDを結合")
 Container(kube, "Kubernetes API", "Kubernetes", "ライブPodとCodexSession認可")
 Container(issuer, "Identity Issuer", "X.509/SPIFFE", "短命証明書")
 Container(peer, "Destination Node Proxy", "Go", "独立受信認可")
 Container(runtime, "Local Session Pod", "gVisor", "隔離された受信先")
 Container_Boundary(np, "Node Proxy") {
-    Component(listener, "Local Control Listener", "Unix socket", "実接続元とPod所属を結合")
+    Component(listener, "Traffic Interceptor / TCP Listener", "TCP", "捕捉フロー・元宛先とPod UIDを検証")
     Component(identity, "Identity Resolver", "Go", "Pod UID・配置を照合")
     Component(cert, "Certificate Manager", "Go", "証明書・秘密鍵管理")
     Component(authz, "Authorization Engine", "Go", "Identity・方向・期限")
     Component(transport, "mTLS Transport", "TLS 1.3", "相互認証")
     Component(audit, "Audit Logger", "Go", "監査")
 }
-Rel(api, listener, "専用Unix Socket、対象Pod UID")
+Rel(api, cni, "対象Session宛TCP")
+Rel(cni, listener, "信頼された捕捉経路・元宛先")
 Rel(listener, identity, "検証した接続元")
 Rel(identity, kube, "Pod・所有関係")
 Rel(identity, authz, "Identity")
@@ -182,9 +187,9 @@ flowchart TB
         end
         subgraph A["Worker Node A"]
             API["Runner API"]
-            Sock["専用Unix Domain Socket"]
+            Capture["CNI / カーネル TCP透過捕捉"]
             NA["Node Proxy A"]
-            API --> Sock --> NA
+            API -->|"対象Session宛TCP"| Capture --> NA
         end
         subgraph N["Worker Node B"]
             NB["Node Proxy B"]
@@ -232,7 +237,7 @@ Session A/B間およびSessionから管理サービスへの新規接続は禁�
 ```mermaid
 flowchart TB
     subgraph N["単一 Worker Node"]
-        API["Runner API"] --> S["Unix Domain Socket"]
+        API["Runner API"] -->|"対象Session宛TCP"| S["CNI / カーネル透過捕捉"]
         S --> NP["Node Proxy（1 Pod）"]
         NP -->|"同一ノードmTLS・送信認可・受信認可"| NP
         NP -->|"隔離経路"| P["Session Pod / gVisor"]
@@ -278,6 +283,7 @@ sequenceDiagram
     participant D as Conversation Store
     participant K as Kubernetes API / Controller
     participant B as Existing Auth Broker
+    participant CF as CNI / Host TCP Capture
     participant N1 as Source Node Proxy
     participant N2 as Destination Node Proxy
     participant R as runner-agent
@@ -288,7 +294,8 @@ sequenceDiagram
     A->>D: 永続化・FIFO claim
     A->>K: SessionをActiveへ
     K-->>A: Ready・対象Pod UID
-    A->>N1: Unix Socketで接続要求
+    A->>CF: 対象Session IP・ポートへのTCP接続
+    CF->>N1: 透過捕捉・実送信元UIDと元宛先
     N1->>N1: 実接続元の認証・送信認可
     N1->>N2: TLS 1.3相互認証
     N2->>R: 受信認可済み双方向制御接続
@@ -361,7 +368,7 @@ sequenceDiagram
 ## 図の整合性と保証範囲
 
 - 独立SessionPolicy CRDと専用外部サービスProxyを配置しない。
-- 管理経路のmTLS終端はNode Proxy。ローカル区間はOS/CNIで隔離する。
+- 管理経路のmTLS終端はNode Proxy。Runner APIのTCP制御接続はCNIが設定したカーネル側で透過捕捉し、ローカル区間はOS/CNIで隔離する。Runner APIとNode Proxy間にUnix Domain Socketや専用hostPath共有を設けない。
 - 公開egressは許可するため、外部へのデータ送信や短命Access Token窃取・再利用を完全には防げない。
 - 既存のGitHub実効権限を超える操作認可は保証しない。
 - C4図の表示はMermaidの対応状況に依存する。[Mermaid C4 diagrams](https://mermaid.js.org/syntax/c4.html)
