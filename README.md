@@ -25,6 +25,15 @@ sh scripts/runner-agent-entrypoint_test.sh
 kubectl kustomize config > /tmp/codex-runner-manifests.yaml
 ```
 
+## シークレット値の生成
+
+```sh
+go install ./cmd/crunner
+crunner generate-secret
+```
+
+`generate-secret` は32バイトの暗号学的乱数をBase64で標準出力に1行返します。`api-token` と `agent-token` には、キーごとにコマンドを実行して得た値を設定します。
+
 ## コンテナイメージ
 
 イメージはコンポーネントごとにビルドします。
