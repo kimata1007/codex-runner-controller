@@ -29,6 +29,9 @@ const elements = {
   messages: document.querySelector('#messages'),
   status: document.querySelector('#status'),
   composer: document.querySelector('#message-form'),
+  modelPicker: document.querySelector('#model-picker'),
+  modelToggle: document.querySelector('#model-toggle'),
+  modelOptions: document.querySelector('#model-options'),
   message: document.querySelector('#message'),
   sendButton: document.querySelector('#send-message'),
   deleteSelected: document.querySelector('#delete-selected-conversation'),
@@ -799,6 +802,102 @@ async function readRunEvents(runID, assistantMessage, progress, options) {
   }
 }
 
+let selectedModel;
+let modelCatalogRequest;
+const modelSelectionKey = 'codex-runner-model';
+
+function selectModel(model) {
+  selectedModel = model;
+  const name = model ? model.label : 'モデル';
+  elements.modelToggle.textContent = name;
+  elements.modelToggle.setAttribute('aria-label', model ? `モデルを選択（現在の選択は ${name}）` : 'モデルを選択');
+}
+
+function renderModelOptions(models) {
+  if (!models.length) {
+    showModelStatus('選択できるモデルがありません');
+    return;
+  }
+  elements.modelOptions.replaceChildren(...models.map(model => {
+    const option = document.createElement('button');
+    option.type = 'button';
+    const active = model.model === selectedModel?.model;
+    option.setAttribute('aria-pressed', String(active));
+    option.textContent = model.label;
+    if (active) {
+      const mark = document.createElement('span');
+      mark.setAttribute('aria-hidden', 'true');
+      mark.textContent = '✓';
+      option.append(mark);
+    }
+    option.addEventListener('click', () => {
+      selectModel(model);
+      try { localStorage.setItem(modelSelectionKey, model.model); } catch (_) { /* Keep the in-memory choice. */ }
+      closeModelOptions(true);
+    });
+    return option;
+  }));
+}
+
+function showModelStatus(message) {
+  const status = document.createElement('p');
+  status.setAttribute('role', 'status');
+  status.textContent = message;
+  elements.modelOptions.replaceChildren(status);
+}
+
+function loadModels() {
+  if (modelCatalogRequest) return modelCatalogRequest;
+  modelCatalogRequest = request('/v1/models').then(catalog => {
+    const nameCounts = new Map();
+    for (const model of catalog) {
+      const name = model.displayName || model.model;
+      nameCounts.set(name, (nameCounts.get(name) || 0) + 1);
+    }
+    const models = catalog.map(model => {
+      const name = model.displayName || model.model;
+      return {...model, label: nameCounts.get(name) > 1 ? `${name} (${model.model})` : name};
+    });
+    let savedModel = selectedModel?.model;
+    try { savedModel ||= localStorage.getItem(modelSelectionKey); } catch (_) { /* Browser storage may be disabled. */ }
+    selectModel(models.find(model => model.model === savedModel) || models.find(model => model.isDefault));
+    renderModelOptions(models);
+  }).catch(() => {
+    showModelStatus('モデル一覧を取得できませんでした');
+  }).finally(() => { modelCatalogRequest = undefined; });
+  return modelCatalogRequest;
+}
+
+function closeModelOptions(restoreFocus = false) {
+  elements.modelOptions.hidden = true;
+  elements.modelToggle.setAttribute('aria-expanded', 'false');
+  if (restoreFocus) elements.modelToggle.focus();
+}
+
+elements.modelToggle.addEventListener('click', () => {
+  if (!elements.modelOptions.hidden) {
+    closeModelOptions();
+    return;
+  }
+  elements.modelOptions.hidden = false;
+  elements.modelToggle.setAttribute('aria-expanded', 'true');
+  showModelStatus('モデルを読み込み中…');
+  loadModels();
+});
+
+document.addEventListener('click', event => {
+  if (!elements.modelPicker.contains(event.target)) closeModelOptions();
+});
+elements.modelPicker.addEventListener('keydown', event => {
+  if (event.key === 'Escape' && !elements.modelOptions.hidden) {
+    event.stopPropagation();
+    closeModelOptions(true);
+  }
+});
+elements.modelPicker.addEventListener('focusout', event => {
+  if (!elements.modelPicker.contains(event.relatedTarget)) closeModelOptions();
+});
+
 let authLoginID = '';
 let finishAuthLogin = null;
 
@@ -835,6 +934,7 @@ async function connectChatGPT() {
       authLoginID = '';
       if (elements.authDialog.open) elements.authDialog.close();
       if (status?.authenticated) {
+        loadModels();
         setCodexAccount(status.account);
         setStatus('');
         resolve(status);
@@ -884,6 +984,7 @@ async function sendMessage(event) {
   let conversationCreated = false;
 
   try {
+    let model = selectedModel?.model;
     let authStatus = await request('/v1/auth/status');
     if (!authStatus.authenticated) authStatus = await connectChatGPT();
     if (!authStatus) {
@@ -893,6 +994,10 @@ async function sendMessage(event) {
       return;
     }
     setCodexAccount(authStatus.account);
+    if (!model) {
+      await loadModels();
+      model = selectedModel?.model;
+    }
     if (!state.conversationID) {
       await createConversation();
       conversationCreated = true;
@@ -901,7 +1006,7 @@ async function sendMessage(event) {
     setStatus('Codex を起動しています…', 'working');
     const result = await request(`/v1/conversations/${encodeURIComponent(state.conversationID)}/messages`, {
       method: 'POST',
-      body: JSON.stringify({content, clientMessageId: crypto.randomUUID()}),
+      body: JSON.stringify({content, model, clientMessageId: crypto.randomUUID()}),
     });
     if (conversationCreated) {
       const title = [...content];
@@ -1063,6 +1168,7 @@ async function refreshCodexAccount() {
 }
 
 refreshCodexAccount();
+loadModels();
 window.addEventListener('pageshow', refreshCodexAccount);
 // Keep the history list in sync when the server archives a conversation.
 async function refreshArchivedConversations() {

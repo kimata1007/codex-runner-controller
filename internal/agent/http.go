@@ -20,7 +20,7 @@ const maxRequestBodyBytes = 1 << 20
 type SessionAPI interface {
 	StartThread(context.Context, ThreadStartParams) (Thread, error)
 	ResumeThread(context.Context, string, ThreadStartParams) (Thread, error)
-	StartTurn(context.Context, string, []TurnInput) error
+	StartTurn(context.Context, string, []TurnInput, ...string) error
 }
 
 type HTTPServer struct {
@@ -55,6 +55,7 @@ func NewHTTPHandlerWithAuthBroker(session SessionAPI, tracker *RunTracker, appro
 	e.Use(logging.EchoRequestLogger(slog.Default()))
 	e.GET("/healthz", server.health)
 	e.GET("/readyz", server.health)
+	e.GET("/v1/models", server.listModels)
 	e.POST("/v1/threads", server.startThread)
 	e.POST("/v1/threads/:id/resume", server.resumeThread)
 	e.POST("/v1/threads/:id/turns", server.startTurn)
@@ -78,6 +79,7 @@ type threadRequest struct {
 }
 
 type turnRequest struct {
+	Model string `json:"model,omitempty"`
 	Text  string `json:"text"`
 	RunID string `json:"runId,omitempty"`
 }
@@ -130,7 +132,7 @@ func (s *HTTPServer) startTurn(c echo.Context) error {
 	if request.RunID != "" && !s.tracker.Begin(request.RunID) {
 		return writeError(c, http.StatusConflict, "another turn is already active")
 	}
-	if err := s.session.StartTurn(c.Request().Context(), c.Param("id"), []TurnInput{{Type: "text", Text: request.Text}}); err != nil {
+	if err := s.session.StartTurn(c.Request().Context(), c.Param("id"), []TurnInput{{Type: "text", Text: request.Text}}, request.Model); err != nil {
 		s.tracker.Clear(request.RunID)
 		return writeAgentOperationalError(c, http.StatusBadGateway, "Codex App Server request failed", "app_server_request", err)
 	}

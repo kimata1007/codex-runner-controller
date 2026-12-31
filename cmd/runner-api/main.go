@@ -57,6 +57,15 @@ func main() {
 		os.Exit(1)
 	}
 	dependencies := runnerapi.HandlerDependencies{Repository: repository, Dispatcher: dispatcher, Activator: activator, AuthBroker: authBroker}
+	modelCatalogURL := os.Getenv("RUNNER_AGENT_URL")
+	if authBroker != nil {
+		modelCatalogURL = authBrokerURLFromEnvironment()
+	}
+	if modelCatalogURL != "" {
+		dependencies.Models = agentclient.NewClientWithToken(modelCatalogURL, os.Getenv("RUNNER_AGENT_TOKEN"))
+		dependencies.DefaultModel = os.Getenv("CODEX_MODEL")
+	}
+
 	if eventStore, ok := repository.(runnerapi.RunEventStore); ok {
 		dependencies.EventStore = eventStore
 		dependencies.EventHub = events.NewBroker()
@@ -169,11 +178,7 @@ func runtimeFromEnvironment(repository conversation.Repository) (runnerapi.Messa
 		if err != nil {
 			return nil, nil, nil, err
 		}
-		authURL := strings.TrimSpace(os.Getenv("RUNNER_AUTH_BROKER_URL"))
-		if authURL == "" {
-			authURL = "http://runner-auth-broker." + namespaceFromEnvironment() + ".svc.cluster.local:8081"
-		}
-		broker.WithDeviceLoginAgent(agentclient.NewClientWithToken(authURL, os.Getenv("RUNNER_AGENT_TOKEN")))
+		broker.WithDeviceLoginAgent(agentclient.NewClientWithToken(authBrokerURLFromEnvironment(), os.Getenv("RUNNER_AGENT_TOKEN")))
 		authTokens = broker
 	}
 	factory := agentclient.NewRunClientFactoryWithToken(resolver, params, os.Getenv("RUNNER_AGENT_TOKEN"))
@@ -181,6 +186,13 @@ func runtimeFromEnvironment(repository conversation.Repository) (runnerapi.Messa
 		factory.WithAuthTokenProvider(authTokens)
 	}
 	return runs.NewMessageDispatcherWithFactory(runStore, factory), activator, authTokens, nil
+}
+
+func authBrokerURLFromEnvironment() string {
+	if url := strings.TrimSpace(os.Getenv("RUNNER_AUTH_BROKER_URL")); url != "" {
+		return url
+	}
+	return "http://runner-auth-broker." + namespaceFromEnvironment() + ".svc.cluster.local:8081"
 }
 
 func namespaceFromEnvironment() string {

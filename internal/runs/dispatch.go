@@ -10,7 +10,7 @@ import (
 type ThreadClient interface {
 	StartThread(context.Context) (string, error)
 	ResumeThread(context.Context, string) error
-	StartTurn(context.Context, string, string, string) error
+	StartTurn(context.Context, string, string, string, string) error
 }
 
 type ApprovalClient interface {
@@ -53,7 +53,7 @@ func NewMessageDispatcherWithFactory(store Store, factory ThreadClientFactory) *
 // Dispatch creates or resumes the conversation thread, records a Run, then
 // sends one turn. It returns after the runner-agent accepts turn/start; streamed
 // output is handled separately by the event consumer.
-func (d *MessageDispatcher) Dispatch(ctx context.Context, conversationID, messageID, threadID, text string) (Run, error) {
+func (d *MessageDispatcher) Dispatch(ctx context.Context, conversationID, messageID, threadID, text string, models ...string) (Run, error) {
 	if d == nil || d.store == nil || d.factory == nil {
 		return Run{}, fmt.Errorf("message dispatcher: store and client are required")
 	}
@@ -92,7 +92,11 @@ func (d *MessageDispatcher) Dispatch(ctx context.Context, conversationID, messag
 	if err != nil {
 		return Run{}, err
 	}
-	if err := d.sendTurn(ctx, client, run.ID, threadID, text); err != nil {
+	var model string
+	if len(models) > 0 {
+		model = models[0]
+	}
+	if err := d.sendTurn(ctx, client, run.ID, threadID, text, model); err != nil {
 		return Run{}, err
 	}
 	return run, nil
@@ -156,8 +160,8 @@ func (d *MessageDispatcher) recordRun(ctx context.Context, conversationID, messa
 	return run, nil
 }
 
-func (d *MessageDispatcher) sendTurn(ctx context.Context, client ThreadClient, runID, threadID, text string) error {
-	if err := client.StartTurn(ctx, threadID, runID, text); err != nil {
+func (d *MessageDispatcher) sendTurn(ctx context.Context, client ThreadClient, runID, threadID, text, model string) error {
+	if err := client.StartTurn(ctx, threadID, runID, text, model); err != nil {
 		_ = d.store.SetRunStatus(ctx, runID, StatusFailed, "turn_start_failed", err.Error())
 		return fmt.Errorf("message dispatcher: send turn: %w", err)
 	}

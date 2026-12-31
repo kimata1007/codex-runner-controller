@@ -31,6 +31,7 @@ type Message struct {
 	ConversationID  string
 	Role            string
 	Content         string
+	Model           string
 	ClientMessageID string
 	Status          string
 	CreatedAt       time.Time
@@ -38,6 +39,7 @@ type Message struct {
 
 type NewMessage struct {
 	Content         string
+	Model           string
 	ClientMessageID string
 }
 

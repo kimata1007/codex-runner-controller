@@ -41,6 +41,8 @@ type TurnInput struct {
 
 // TurnStartParams contains one user turn for an existing thread.
 type TurnStartParams struct {
+	Model    string      `json:"model,omitempty"`
+	Effort   string      `json:"effort"`
 	ThreadID string      `json:"threadId"`
 	Input    []TurnInput `json:"input"`
 }
@@ -203,7 +205,7 @@ func (s *Session) ResumeThread(ctx context.Context, threadID string, params Thre
 	return result.Thread, nil
 }
 
-func (s *Session) StartTurn(ctx context.Context, threadID string, input []TurnInput) error {
+func (s *Session) StartTurn(ctx context.Context, threadID string, input []TurnInput, models ...string) error {
 	if s == nil || s.client == nil {
 		return fmt.Errorf("agent session: nil client")
 	}
@@ -219,7 +221,10 @@ func (s *Session) StartTurn(ctx context.Context, threadID string, input []TurnIn
 		SandboxPolicy struct {
 			Type string `json:"type"`
 		} `json:"sandboxPolicy"`
-	}{TurnStartParams: TurnStartParams{ThreadID: threadID, Input: input}}
+	}{TurnStartParams: TurnStartParams{ThreadID: threadID, Input: input, Effort: "medium"}}
+	if len(models) > 0 {
+		request.Model = models[0]
+	}
 	request.SandboxPolicy.Type = "dangerFullAccess"
 	if err := s.client.Call(ctx, "turn/start", request, &result); err != nil {
 		return fmt.Errorf("start turn for thread %q: %w", threadID, err)

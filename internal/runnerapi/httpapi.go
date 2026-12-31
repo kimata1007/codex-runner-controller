@@ -37,17 +37,21 @@ type Handler struct {
 	eventProjector    RunEventProjector
 	eventHub          RunEventHub
 	authBroker        ChatGPTAuthBroker
+	models            agent.ModelCatalog
+	defaultModel      string
 }
 
 // HandlerDependencies groups the optional collaborators used by the HTTP API.
 // Keeping the constructor stable avoids encoding every new dependency in its name.
 type HandlerDependencies struct {
-	Repository conversation.Repository
-	Dispatcher MessageDispatcher
-	Activator  session.Activator
-	EventStore RunEventStore
-	EventHub   RunEventHub
-	AuthBroker ChatGPTAuthBroker
+	Repository   conversation.Repository
+	Dispatcher   MessageDispatcher
+	Activator    session.Activator
+	EventStore   RunEventStore
+	EventHub     RunEventHub
+	AuthBroker   ChatGPTAuthBroker
+	Models       agent.ModelCatalog
+	DefaultModel string
 }
 
 type ChatGPTAuthBroker interface {
@@ -79,11 +83,13 @@ func NewHandler(dependencies HandlerDependencies) *Handler {
 		eventProjector:    eventProjector,
 		eventHub:          dependencies.EventHub,
 		authBroker:        dependencies.AuthBroker,
+		models:            dependencies.Models,
+		defaultModel:      dependencies.DefaultModel,
 	}
 }
 
 type MessageDispatcher interface {
-	Dispatch(context.Context, string, string, string, string) (runs.Run, error)
+	Dispatch(context.Context, string, string, string, string, ...string) (runs.Run, error)
 }
 
 type ApprovalResponder interface {
@@ -131,6 +137,7 @@ func NewRouter(handler *Handler) *echo.Echo {
 		e.DELETE("/v1/auth", handler.logoutGlobalAuth)
 		e.POST("/internal/auth/refresh", handler.refreshGlobalAuth)
 	}
+	e.GET("/v1/models", handler.listModels)
 	e.POST("/v1/conversations", handler.createConversation)
 	e.GET("/v1/conversations/:id", handler.getConversation)
 	e.DELETE("/v1/conversations/:id", handler.archiveConversation)
@@ -469,6 +476,7 @@ func (h *Handler) createMessage(c echo.Context) error {
 	conversationID := c.Param("id")
 	message, created, err := h.repository.CreateMessage(c.Request().Context(), conversationID, conversation.NewMessage{
 		Content:         request.Content,
+		Model:           strings.TrimSpace(request.Model),
 		ClientMessageID: request.ClientMessageID,
 	})
 	if err != nil {
@@ -556,6 +564,7 @@ func (h *Handler) resetQueuedMessage(c echo.Context, messageID string) {
 }
 
 type createMessageRequest struct {
+	Model           string `json:"model,omitempty"`
 	Content         string `json:"content"`
 	ClientMessageID string `json:"clientMessageId"`
 	ThreadID        string `json:"threadId,omitempty"`

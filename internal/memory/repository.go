@@ -144,6 +144,7 @@ func (r *Repository) CreateMessage(ctx context.Context, id string, input convers
 		ConversationID:  id,
 		Role:            "user",
 		Content:         input.Content,
+		Model:           input.Model,
 		ClientMessageID: input.ClientMessageID,
 		Status:          "queued",
 		CreatedAt:       now,

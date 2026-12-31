@@ -28,7 +28,22 @@ func NewRepository(client *Client, userID string) *Repository {
 }
 
 func (r *Repository) Migrate(ctx context.Context) error {
-	return r.client.ApplySchema(ctx, db.InitialSchema)
+	if err := r.client.ApplySchema(ctx, db.InitialSchema); err != nil {
+		return err
+	}
+	columns, err := r.client.Exec(ctx, "SELECT name FROM pragma_table_info('messages') WHERE name = 'model'", nil, true)
+	if err != nil || len(columns.Rows) > 0 {
+		return err
+	}
+	_, err = r.client.Exec(ctx, "ALTER TABLE messages ADD COLUMN model TEXT NOT NULL DEFAULT ''", nil, false)
+	if err != nil {
+		// Another instance may have applied the same migration during startup.
+		columns, checkErr := r.client.Exec(ctx, "SELECT name FROM pragma_table_info('messages') WHERE name = 'model'", nil, true)
+		if checkErr == nil && len(columns.Rows) > 0 {
+			return nil
+		}
+	}
+	return err
 }
 
 func (r *Repository) CreateConversation(ctx context.Context) (conversation.Conversation, error) {
@@ -155,7 +170,7 @@ func (r *Repository) ListMessages(ctx context.Context, id string) ([]conversatio
 
 func (r *Repository) listMessages(ctx context.Context, id string) ([]conversation.Message, error) {
 	result, err := r.client.Exec(ctx, `SELECT messages.id, messages.conversation_id, messages.role, messages.content,
-		messages.client_message_id, messages.status, messages.created_at
+		messages.client_message_id, messages.status, messages.created_at, messages.model
 		FROM messages
 		JOIN conversations ON conversations.id = messages.conversation_id
 		WHERE messages.conversation_id = ? AND conversations.user_id = ? AND conversations.status != 'archived'
@@ -187,13 +202,13 @@ func (r *Repository) CreateMessage(ctx context.Context, id string, input convers
 		clientMessageID = Text(input.ClientMessageID)
 	}
 	result, err := r.client.Exec(ctx, `INSERT INTO messages
-		(id, conversation_id, role, content, sequence, status, client_message_id, created_at)
+		(id, conversation_id, role, content, sequence, status, client_message_id, created_at, model)
 		SELECT ?, ?, 'user', ?, COALESCE((SELECT MAX(sequence) FROM messages WHERE conversation_id = ?), 0) + 1,
-		       'queued', ?, ?
+		       'queued', ?, ?, ?
 		WHERE EXISTS (SELECT 1 FROM conversations WHERE id = ? AND user_id = ? AND status != 'archived'
 			AND julianday(updated_at) > julianday(?))
 		ON CONFLICT(conversation_id, client_message_id) DO NOTHING`, []Value{
-		Text(messageID), Text(id), Text(input.Content), Text(id), clientMessageID, Text(now.Format(time.RFC3339Nano)), Text(id), Text(r.userID), Text(now.Add(-session.DefaultRetentionPeriod).Format(time.RFC3339Nano)),
+		Text(messageID), Text(id), Text(input.Content), Text(id), clientMessageID, Text(now.Format(time.RFC3339Nano)), Text(input.Model), Text(id), Text(r.userID), Text(now.Add(-session.DefaultRetentionPeriod).Format(time.RFC3339Nano)),
 	}, false)
 	if err != nil {
 		return conversation.Message{}, false, err
@@ -209,6 +224,7 @@ func (r *Repository) CreateMessage(ctx context.Context, id string, input convers
 			ConversationID:  id,
 			Role:            "user",
 			Content:         input.Content,
+			Model:           input.Model,
 			ClientMessageID: input.ClientMessageID,
 			Status:          "queued",
 			CreatedAt:       now,
@@ -230,7 +246,7 @@ func (r *Repository) CreateMessage(ctx context.Context, id string, input convers
 	}
 
 	duplicate, err := r.client.Exec(ctx, `SELECT messages.id, messages.conversation_id, messages.role, messages.content,
-		messages.client_message_id, messages.status, messages.created_at
+		messages.client_message_id, messages.status, messages.created_at, messages.model
 		FROM messages
 		JOIN conversations ON conversations.id = messages.conversation_id
 		WHERE messages.conversation_id = ? AND messages.client_message_id = ? AND conversations.user_id = ? AND conversations.status != 'archived'`, []Value{Text(id), Text(input.ClientMessageID), Text(r.userID)}, true)
@@ -292,7 +308,7 @@ func (r *Repository) ClaimNextQueuedMessage(ctx context.Context, conversationID 
 		AND status = 'queued'
 		AND NOT EXISTS (SELECT 1 FROM messages active WHERE active.conversation_id = messages.conversation_id
 			AND active.role = 'user' AND active.status = 'running')
-		RETURNING id, conversation_id, role, content, client_message_id, status, created_at`, []Value{Text(conversationID)}, true)
+		RETURNING id, conversation_id, role, content, client_message_id, status, created_at, model`, []Value{Text(conversationID)}, true)
 	if err != nil {
 		return conversation.Message{}, false, err
 	}
@@ -347,6 +363,9 @@ func messageFromRow(row []Value) (conversation.Message, error) {
 		Content:        row[3].Value,
 		Status:         row[5].Value,
 		CreatedAt:      createdAt,
+	}
+	if len(row) > 7 {
+		message.Model = row[7].Value
 	}
 	if row[4].Type != "null" {
 		message.ClientMessageID = row[4].Value

@@ -105,11 +105,11 @@ func TestRepositoryCreateFirstMessage(t *testing.T) {
 	defer server.Close()
 
 	repository := NewRepository(NewClient(server.URL, "").WithHTTPClient(server.Client()), "user-1")
-	message, inserted, err := repository.CreateMessage(context.Background(), "conversation-1", conversation.NewMessage{Content: "hello"})
+	message, inserted, err := repository.CreateMessage(context.Background(), "conversation-1", conversation.NewMessage{Content: "hello", Model: "gpt-6.2-sol"})
 	if err != nil {
 		t.Fatalf("create first message: %v", err)
 	}
-	if !inserted || message.Content != "hello" || message.ConversationID != "conversation-1" {
+	if !inserted || message.Content != "hello" || message.Model != "gpt-6.2-sol" || message.ConversationID != "conversation-1" {
 		t.Fatalf("unexpected first message: %+v, inserted=%v", message, inserted)
 	}
 	if len(*queries) != 2 {
@@ -122,7 +122,7 @@ func TestRepositoryCreateFirstMessage(t *testing.T) {
 	if !strings.Contains(insert, "WHERE EXISTS (SELECT 1 FROM conversations WHERE id = ? AND user_id = ? AND status != 'archived'") {
 		t.Errorf("insert is not scoped to the conversation owner: %s", insert)
 	}
-	if len((*args)[0]) != 9 || !containsTextValue((*args)[0], "user-1") {
+	if len((*args)[0]) != 10 || !containsTextValue((*args)[0], "user-1") || !containsTextValue((*args)[0], "gpt-6.2-sol") {
 		t.Errorf("unexpected insert arguments: %+v", (*args)[0])
 	}
 }
