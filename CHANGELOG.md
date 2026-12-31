@@ -1,5 +1,12 @@
 # Changelog
 
+## [v0.0.21](https://github.com/kimata1007/codex-runner-controller/compare/v0.0.20...v0.0.21) - 2026-12-31
+
+- Document the Gitform agent workflow by @kimata1007 in https://github.com/kimata1007/codex-runner-controller/pull/155
+- Add turn interruption to the composer by @kimata1007 in https://github.com/kimata1007/codex-runner-controller/pull/148
+- Revert #140: Define zero-trust AI execution architecture by @kimata1007 in https://github.com/kimata1007/codex-runner-controller/pull/157
+- チャット入力欄からモデルを選択できるようにする by @kimata1007 in https://github.com/kimata1007/codex-runner-controller/pull/158
+
 ## [v0.0.20](https://github.com/kimata1007/codex-runner-controller/compare/v0.0.19...v0.0.20) - 2026-12-08
 
 - Define zero-trust AI execution architecture by @kimata1007 in https://github.com/kimata1007/codex-runner-controller/pull/140
