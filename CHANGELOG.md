@@ -1,5 +1,9 @@
 # Changelog
 
+## [v0.0.22](https://github.com/kimata1007/codex-runner-controller/compare/v0.0.21...v0.0.22) - 2026-12-31
+
+- Add crunner CLI for generating secrets by @gitform-app[bot] in https://github.com/kimata1007/codex-runner-controller/pull/159
+
 ## [v0.0.21](https://github.com/kimata1007/codex-runner-controller/compare/v0.0.20...v0.0.21) - 2026-12-31
 
 - Document the Gitform agent workflow by @kimata1007 in https://github.com/kimata1007/codex-runner-controller/pull/155
