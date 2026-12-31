@@ -21,7 +21,10 @@ func main() {
 	root.AddCommand(&cobra.Command{
 		Use:   "generate-secret",
 		Short: "Generate a random Base64-encoded secret",
-		Args:  cobra.NoArgs,
+		Example: `  # Generate separate values for api-token and agent-token.
+  api_token=$(crunner generate-secret)
+  agent_token=$(crunner generate-secret)`,
+		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			var secret [32]byte
 			rand.Read(secret[:])
