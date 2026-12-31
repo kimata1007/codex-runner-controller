@@ -27,7 +27,7 @@ func (f *fakeSession) ResumeThread(_ context.Context, id string, _ ThreadStartPa
 	return Thread{ID: id}, nil
 }
 
-func (f *fakeSession) StartTurn(_ context.Context, id string, input []TurnInput) error {
+func (f *fakeSession) StartTurn(_ context.Context, id string, input []TurnInput, _ ...string) error {
 	f.turnID = id
 	f.turnText = input[0].Text
 	return f.turnErr

@@ -95,7 +95,7 @@ func (h *Handler) dispatchClaimedMessage(ctx context.Context, message conversati
 	if h.phase != nil {
 		_ = h.phase.SetPhase(ctx, message.ConversationID, v1alpha1.PhaseBusy)
 	}
-	run, err := h.dispatcher.Dispatch(ctx, message.ConversationID, message.ID, threadID, message.Content)
+	run, err := h.dispatcher.Dispatch(ctx, message.ConversationID, message.ID, threadID, message.Content, message.Model)
 	if err != nil {
 		return runs.Run{}, err
 	}

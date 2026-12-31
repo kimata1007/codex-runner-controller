@@ -31,8 +31,8 @@ func (c *RunAdapter) ResumeThread(ctx context.Context, threadID string) error {
 	return err
 }
 
-func (c *RunAdapter) StartTurn(ctx context.Context, threadID, runID, text string) error {
-	return c.client.StartTurnForRun(ctx, threadID, runID, []agent.TurnInput{{Type: "text", Text: text}})
+func (c *RunAdapter) StartTurn(ctx context.Context, threadID, runID, text, model string) error {
+	return c.client.startTurn(ctx, threadID, runID, []agent.TurnInput{{Type: "text", Text: text}}, model)
 }
 
 func (c *RunAdapter) RespondApproval(ctx context.Context, requestID string, response any) error {

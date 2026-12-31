@@ -120,6 +120,10 @@ func TestSessionResumeAndTurnUseKubernetesSandbox(t *testing.T) {
 					return
 				}
 			} else {
+				if params["model"] != "gpt-6.2-sol" || params["effort"] != "medium" {
+					done <- fmt.Errorf("turn model = %v, effort = %v", params["model"], params["effort"])
+					return
+				}
 				policy, ok := params["sandboxPolicy"].(map[string]any)
 				if !ok || policy["type"] != "dangerFullAccess" {
 					done <- fmt.Errorf("turn sandboxPolicy = %v", params["sandboxPolicy"])
@@ -141,7 +145,7 @@ func TestSessionResumeAndTurnUseKubernetesSandbox(t *testing.T) {
 	if _, err := session.ResumeThread(context.Background(), "thread-1", ThreadStartParams{}); err != nil {
 		t.Fatal(err)
 	}
-	if err := session.StartTurn(context.Background(), "thread-1", []TurnInput{{Type: "text", Text: "ls"}}); err != nil {
+	if err := session.StartTurn(context.Background(), "thread-1", []TurnInput{{Type: "text", Text: "ls"}}, "gpt-6.2-sol"); err != nil {
 		t.Fatal(err)
 	}
 	if err := <-done; err != nil {

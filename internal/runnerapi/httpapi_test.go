@@ -249,7 +249,7 @@ func TestCreateMessageRetryDoesNotStartDuplicateRun(t *testing.T) {
 
 type countingDispatcher struct{ calls int }
 
-func (d *countingDispatcher) Dispatch(_ context.Context, conversationID, messageID, threadID, text string) (runs.Run, error) {
+func (d *countingDispatcher) Dispatch(_ context.Context, conversationID, messageID, threadID, text string, _ ...string) (runs.Run, error) {
 	d.calls++
 	return runs.Run{ID: "run-1", ConversationID: conversationID, MessageID: messageID, ThreadID: "thread-1", Status: runs.StatusRunning}, nil
 }

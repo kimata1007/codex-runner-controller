@@ -12,6 +12,7 @@ type fakeThreadClient struct {
 	turnID    string
 	turnRunID string
 	turnText  string
+	turnModel string
 	startErr  error
 	turnErr   error
 }
@@ -36,8 +37,8 @@ func (f *fakeThreadClient) ResumeThread(_ context.Context, threadID string) erro
 	return nil
 }
 
-func (f *fakeThreadClient) StartTurn(_ context.Context, threadID, runID, text string) error {
-	f.turnID, f.turnRunID, f.turnText = threadID, runID, text
+func (f *fakeThreadClient) StartTurn(_ context.Context, threadID, runID, text, model string) error {
+	f.turnID, f.turnRunID, f.turnText, f.turnModel = threadID, runID, text, model
 	return f.turnErr
 }
 
@@ -71,7 +72,7 @@ func (f *fakeRunStore) SetRunStatus(_ context.Context, _ string, status, _, _ st
 func TestMessageDispatcherStartsNewThreadAndSendsTurn(t *testing.T) {
 	client := &fakeThreadClient{}
 	store := &fakeRunStore{}
-	run, err := NewMessageDispatcher(store, client).Dispatch(context.Background(), "conversation-1", "message-1", "", " hello ")
+	run, err := NewMessageDispatcher(store, client).Dispatch(context.Background(), "conversation-1", "message-1", "", " hello ", "gpt-6.2-sol")
 	if err != nil {
 		t.Fatalf("start: %v", err)
 	}
@@ -83,6 +84,9 @@ func TestMessageDispatcherStartsNewThreadAndSendsTurn(t *testing.T) {
 	}
 	if client.turnID != "thread-new" || client.turnRunID != "run-1" || client.turnText != "hello" {
 		t.Fatalf("turn = %q %q %q", client.turnID, client.turnRunID, client.turnText)
+	}
+	if client.turnModel != "gpt-6.2-sol" {
+		t.Fatalf("turn model = %q", client.turnModel)
 	}
 	if strings.Join(store.statuses, ",") != StatusRunning {
 		t.Fatalf("statuses = %v", store.statuses)

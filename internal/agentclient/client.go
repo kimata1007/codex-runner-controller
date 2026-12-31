@@ -38,6 +38,12 @@ func (c *Client) WithHTTPClient(client *http.Client) *Client {
 	return c
 }
 
+func (c *Client) ListModels(ctx context.Context) ([]agent.Model, error) {
+	var models []agent.Model
+	err := c.request(ctx, http.MethodGet, "/v1/models", nil, &models)
+	return models, err
+}
+
 func (c *Client) StartThread(ctx context.Context, params agent.ThreadStartParams) (agent.Thread, error) {
 	var response agent.Thread
 	if err := c.post(ctx, "/v1/threads", params, &response); err != nil {
@@ -57,14 +63,18 @@ func (c *Client) ResumeThread(ctx context.Context, threadID string, params agent
 	return response, nil
 }
 
-func (c *Client) StartTurn(ctx context.Context, threadID string, input []agent.TurnInput) error {
-	return c.startTurn(ctx, threadID, "", input)
+func (c *Client) StartTurn(ctx context.Context, threadID string, input []agent.TurnInput, models ...string) error {
+	var model string
+	if len(models) > 0 {
+		model = models[0]
+	}
+	return c.startTurn(ctx, threadID, "", input, model)
 }
 
 // StartTurnForRun starts a turn and attaches the Runner API run ID to the
 // request so asynchronous App Server notifications can be associated with it.
 func (c *Client) StartTurnForRun(ctx context.Context, threadID, runID string, input []agent.TurnInput) error {
-	return c.startTurn(ctx, threadID, runID, input)
+	return c.startTurn(ctx, threadID, runID, input, "")
 }
 
 func (c *Client) RespondApproval(ctx context.Context, requestID string, response any) error {
@@ -121,7 +131,7 @@ func (c *Client) Logout(ctx context.Context) error {
 	return c.request(ctx, http.MethodDelete, "/v1/auth/account", nil, nil)
 }
 
-func (c *Client) startTurn(ctx context.Context, threadID, runID string, input []agent.TurnInput) error {
+func (c *Client) startTurn(ctx context.Context, threadID, runID string, input []agent.TurnInput, model string) error {
 	if threadID == "" {
 		return fmt.Errorf("runner-agent start turn: thread id is required")
 	}
@@ -141,7 +151,8 @@ func (c *Client) startTurn(ctx context.Context, threadID, runID string, input []
 	if err := c.post(ctx, "/v1/threads/"+threadID+"/turns", struct {
 		Text  string `json:"text"`
 		RunID string `json:"runId,omitempty"`
-	}{Text: text, RunID: runID}, nil); err != nil {
+		Model string `json:"model,omitempty"`
+	}{Text: text, RunID: runID, Model: model}, nil); err != nil {
 		return fmt.Errorf("runner-agent start turn: %w", err)
 	}
 	return nil

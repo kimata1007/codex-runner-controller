@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -53,6 +54,7 @@ func TestRepositoryFromEnvironmentDefaultsToMemory(t *testing.T) {
 }
 
 func TestRepositoryFromEnvironmentMigratesLibSQL(t *testing.T) {
+	var migrated atomic.Bool
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path != "/v3/pipeline" || r.Method != http.MethodPost {
 			t.Errorf("unexpected request: %s %s", r.Method, r.URL.Path)
@@ -66,16 +68,33 @@ func TestRepositoryFromEnvironmentMigratesLibSQL(t *testing.T) {
 			Requests []struct {
 				Type string `json:"type"`
 				SQL  string `json:"sql"`
+				Stmt struct {
+					SQL string `json:"sql"`
+				} `json:"stmt"`
 			} `json:"requests"`
 		}
 		if err := json.NewDecoder(r.Body).Decode(&request); err != nil {
 			t.Errorf("decode request: %v", err)
 		}
-		if len(request.Requests) != 2 || request.Requests[0].Type != "sequence" || request.Requests[0].SQL == "" || request.Requests[1].Type != "close" {
+		if len(request.Requests) != 2 || request.Requests[1].Type != "close" {
 			t.Errorf("unexpected schema request: %+v", request.Requests)
+			http.Error(w, "unexpected request", http.StatusBadRequest)
+			return
 		}
 		w.Header().Set("Content-Type", "application/json")
-		_, _ = w.Write([]byte(`{"results":[{"type":"ok","response":{"type":"sequence"}},{"type":"ok"}]}`))
+		step := request.Requests[0]
+		switch {
+		case step.Type == "sequence" && step.SQL != "":
+			_, _ = w.Write([]byte(`{"results":[{"type":"ok","response":{"type":"sequence"}},{"type":"ok"}]}`))
+		case step.Type == "execute" && strings.Contains(step.Stmt.SQL, "pragma_table_info"):
+			_, _ = w.Write([]byte(`{"results":[{"type":"ok","response":{"type":"execute","result":{"rows":[]}}},{"type":"ok"}]}`))
+		case step.Type == "execute" && strings.HasPrefix(step.Stmt.SQL, "ALTER TABLE messages ADD COLUMN model"):
+			migrated.Store(true)
+			_, _ = w.Write([]byte(`{"results":[{"type":"ok","response":{"type":"execute","result":{}}},{"type":"ok"}]}`))
+		default:
+			t.Errorf("unexpected schema request: %+v", step)
+			http.Error(w, "unexpected request", http.StatusBadRequest)
+		}
 	}))
 	defer server.Close()
 
@@ -87,6 +106,9 @@ func TestRepositoryFromEnvironmentMigratesLibSQL(t *testing.T) {
 	}
 	if repository == nil {
 		t.Fatal("repository is nil")
+	}
+	if !migrated.Load() {
+		t.Fatal("existing messages table was not migrated")
 	}
 }
 

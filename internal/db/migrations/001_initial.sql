@@ -15,6 +15,7 @@ CREATE TABLE IF NOT EXISTS conversation_repositories (
 );
 
 CREATE TABLE IF NOT EXISTS messages (
+    model TEXT NOT NULL DEFAULT '',
     id TEXT PRIMARY KEY,
     conversation_id TEXT NOT NULL REFERENCES conversations(id),
     role TEXT NOT NULL CHECK (role IN ('user', 'assistant', 'system')),
