@@ -95,6 +95,12 @@ func TestMCPTaskWorkflow(t *testing.T) {
 		if !strings.Contains(string(schemes), `"type":"noauth"`) {
 			t.Fatalf("tool %s has incorrect security schemes: %s", tool.Name, schemes)
 		}
+		if tool.Name == "start_task" {
+			schema, _ := json.Marshal(tool.InputSchema)
+			if !strings.Contains(string(schema), `"context"`) {
+				t.Fatalf("start_task schema missing context: %s", schema)
+			}
+		}
 	}
 	call := func(name string, args any) *mcp.CallToolResult {
 		t.Helper()
@@ -124,10 +130,14 @@ func TestMCPTaskWorkflow(t *testing.T) {
 		t.Fatalf("list: %s", encoded)
 	}
 	call("send_message", map[string]any{"conversation_id": "other", "prompt": "work on other repo", "request_id": "request-3"})
+	call("start_task", map[string]any{"repository_url": "https://github.com/example/allowed.git", "revision": "main", "prompt": "fix it", "context": "Earlier discussion:\nKeep the API compatible.", "request_id": "request-4"})
 	mu.Lock()
 	defer mu.Unlock()
-	if creates != 1 || len(messages) != 3 || messages[0]["clientMessageId"] != "request-1" || messages[1]["clientMessageId"] != "request-2" || messages[2]["clientMessageId"] != "request-3" {
+	if creates != 2 || len(messages) != 4 || messages[0]["clientMessageId"] != "request-1" || messages[1]["clientMessageId"] != "request-2" || messages[2]["clientMessageId"] != "request-3" || messages[3]["clientMessageId"] != "request-4" {
 		t.Fatalf("API calls: creates=%d messages=%#v", creates, messages)
+	}
+	if messages[0]["content"] != "fix it" || messages[3]["content"] != "Context:\nEarlier discussion:\nKeep the API compatible.\n\nTask:\nfix it" {
+		t.Fatalf("unexpected task content: %#v", messages)
 	}
 }
 
@@ -148,6 +158,9 @@ func TestStartPartialFailureCanResumeSameConversation(t *testing.T) {
 			if msg["clientMessageId"] != "retry-1" {
 				t.Errorf("wrong retry ID: %v", msg)
 			}
+			if msg["content"] != "Context:\nPrevious discussion\n\nTask:\nwork" {
+				t.Errorf("wrong retry content: %v", msg)
+			}
 			if sends == 1 {
 				http.Error(w, "temporary error", http.StatusBadGateway)
 				return
@@ -160,7 +173,7 @@ func TestStartPartialFailureCanResumeSameConversation(t *testing.T) {
 	defer api.Close()
 	c := testConfig(api.URL, "https://id.example/introspect")
 	a := newAPI(c)
-	in := startInput{RepositoryURL: "https://github.com/example/allowed.git", Revision: "main", Prompt: "work", RequestID: "retry-1"}
+	in := startInput{RepositoryURL: "https://github.com/example/allowed.git", Revision: "main", Prompt: "work", Context: "Previous discussion", RequestID: "retry-1"}
 	first, err := a.start(context.Background(), in)
 	if err != nil || first.ConversationID != "conv-1" || first.Warning == "" {
 		t.Fatalf("partial: %#v %v", first, err)
@@ -173,5 +186,19 @@ func TestStartPartialFailureCanResumeSameConversation(t *testing.T) {
 	in.RepositoryURL = "https://github.com/other/repo"
 	if _, err := a.start(context.Background(), in); err == nil || creates != 1 {
 		t.Fatal("retry accepted mismatched repository")
+	}
+}
+
+func TestStartRejectsOversizedContextBeforeCreatingConversation(t *testing.T) {
+	called := false
+	api := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		called = true
+		http.Error(w, "unexpected request", http.StatusInternalServerError)
+	}))
+	defer api.Close()
+	a := newAPI(testConfig(api.URL, ""))
+	_, err := a.start(context.Background(), startInput{Prompt: "work", Context: strings.Repeat("x", 100000), RequestID: "request-1"})
+	if err == nil || called {
+		t.Fatalf("expected validation error before API request, got err=%v called=%v", err, called)
 	}
 }
