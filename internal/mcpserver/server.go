@@ -7,15 +7,14 @@ import (
 	"log/slog"
 	"net/http"
 	"net/url"
-	"slices"
 	"strings"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
 type startInput struct {
-	RepositoryURL  string `json:"repository_url" jsonschema:"Exact allowed HTTPS repository URL"`
-	Revision       string `json:"revision" jsonschema:"Git branch tag or commit to check out"`
+	RepositoryURL  string `json:"repository_url,omitempty" jsonschema:"Optional repository URL; provide together with revision"`
+	Revision       string `json:"revision,omitempty" jsonschema:"Git branch tag or commit; provide together with repository_url"`
 	Prompt         string `json:"prompt" jsonschema:"Task to delegate to Codex"`
 	RequestID      string `json:"request_id" jsonschema:"Unique stable ID for the first message; reuse it if retrying"`
 	ConversationID string `json:"conversation_id,omitempty" jsonschema:"Conversation ID returned by a previous partial attempt; use when retrying"`
@@ -57,16 +56,17 @@ func (a *apiClient) start(ctx context.Context, in startInput) (taskOutput, error
 	if err := validMessage(in.Prompt, in.RequestID); err != nil {
 		return taskOutput{}, err
 	}
-	if !slices.Contains(a.repositories, in.RepositoryURL) {
-		return taskOutput{}, errors.New("repository is not allowed")
+	if strings.TrimSpace(in.RepositoryURL) != in.RepositoryURL || strings.HasPrefix(in.RepositoryURL, "-") || strings.ContainsAny(in.RepositoryURL, "\r\n\x00") || strings.TrimSpace(in.Revision) != in.Revision || (in.RepositoryURL == "") != (in.Revision == "") || strings.HasPrefix(in.Revision, "-") || strings.ContainsAny(in.Revision, "\r\n\x00") || len(in.Revision) > 512 {
+		return taskOutput{}, errors.New("repository_url and revision must be provided together")
 	}
-	if strings.TrimSpace(in.Revision) != in.Revision || in.Revision == "" || strings.HasPrefix(in.Revision, "-") || strings.ContainsAny(in.Revision, "\r\n\x00") || len(in.Revision) > 512 {
-		return taskOutput{}, errors.New("revision is required")
+	var repo *repository
+	if in.RepositoryURL != "" {
+		repo = &repository{URL: in.RepositoryURL, Revision: in.Revision}
 	}
 	id := in.ConversationID
 	if id == "" {
 		var c conversation
-		err := a.call(ctx, http.MethodPost, "/v1/conversations", map[string]any{"repository": repository{URL: in.RepositoryURL, Revision: in.Revision}}, &c)
+		err := a.call(ctx, http.MethodPost, "/v1/conversations", map[string]any{"repository": repo}, &c)
 		if err != nil {
 			return taskOutput{}, fmt.Errorf("conversation creation failed; outcome may be unknown; check list_tasks before retrying: %w", err)
 		}
@@ -75,11 +75,11 @@ func (a *apiClient) start(ctx context.Context, in startInput) (taskOutput, error
 		}
 		id = c.ID
 	} else {
-		c, err := a.allowed(ctx, id)
+		c, err := a.getConversation(ctx, id)
 		if err != nil {
 			return taskOutput{}, err
 		}
-		if c.Repository.URL != in.RepositoryURL || c.Repository.Revision != in.Revision {
+		if (repo == nil) != (c.Repository == nil) || (repo != nil && (c.Repository.URL != repo.URL || c.Repository.Revision != repo.Revision)) {
 			return taskOutput{}, errors.New("conversation repository or revision does not match")
 		}
 	}
@@ -94,7 +94,7 @@ func (a *apiClient) send(ctx context.Context, in sendInput) (taskOutput, error) 
 	if err := validMessage(in.Prompt, in.RequestID); err != nil {
 		return taskOutput{}, err
 	}
-	if _, err := a.allowed(ctx, in.ConversationID); err != nil {
+	if _, err := a.getConversation(ctx, in.ConversationID); err != nil {
 		return taskOutput{}, err
 	}
 	var result any
@@ -106,7 +106,7 @@ func (a *apiClient) send(ctx context.Context, in sendInput) (taskOutput, error) 
 }
 
 func (a *apiClient) status(ctx context.Context, in taskInput) (statusOutput, error) {
-	c, err := a.allowed(ctx, in.ConversationID)
+	c, err := a.getConversation(ctx, in.ConversationID)
 	if err != nil {
 		return statusOutput{}, err
 	}
@@ -135,15 +135,11 @@ func (a *apiClient) list(ctx context.Context) (listOutput, error) {
 	}
 	out := listOutput{Conversations: []conversation{}}
 	for _, item := range data.Conversations {
-		c, err := a.allowed(ctx, item.ID)
+		c, err := a.getConversation(ctx, item.ID)
 		if err != nil {
-			// A failure to retrieve any conversation may hide allowed tasks. Only skip
-			// explicit access denials and disappeared conversations.
+			// Ignore conversations archived between listing and retrieval.
 			var apiErr *APIError
 			if errors.As(err, &apiErr) && (apiErr.Status == 404 || apiErr.Status == 410) {
-				continue
-			}
-			if err.Error() == "conversation is not accessible" {
 				continue
 			}
 			return listOutput{}, err
@@ -174,7 +170,7 @@ func newHandler(api *apiClient) http.Handler {
 	security := mcp.Meta{"securitySchemes": []map[string]any{{"type": "noauth"}}}
 	read := &mcp.ToolAnnotations{ReadOnlyHint: true}
 	write := &mcp.ToolAnnotations{ReadOnlyHint: false}
-	mcp.AddTool(s, &mcp.Tool{Name: "start_task", Description: "Start a Codex task in an allowed repository. Returns a conversation ID without waiting for completion. Use a unique request_id, and if a partial result contains a conversation_id retry with that ID and the same request_id.", Annotations: write, Meta: security}, func(ctx context.Context, _ *mcp.CallToolRequest, in startInput) (*mcp.CallToolResult, taskOutput, error) {
+	mcp.AddTool(s, &mcp.Tool{Name: "start_task", Description: "Start a Codex task, optionally specifying a repository and revision. Returns a conversation ID without waiting for completion. Use a unique request_id, and if a partial result contains a conversation_id retry with that ID and the same request_id.", Annotations: write, Meta: security}, func(ctx context.Context, _ *mcp.CallToolRequest, in startInput) (*mcp.CallToolResult, taskOutput, error) {
 		out, err := api.start(ctx, in)
 		if out.Warning != "" {
 			toolLog(ctx, "start_task", out.ConversationID, errors.New("submission uncertain"))
@@ -193,7 +189,7 @@ func newHandler(api *apiClient) http.Handler {
 		toolLog(ctx, "get_task", in.ConversationID, err)
 		return nil, out, err
 	})
-	mcp.AddTool(s, &mcp.Tool{Name: "list_tasks", Description: "List accessible conversations in allowed repositories.", Annotations: read, Meta: security}, func(ctx context.Context, _ *mcp.CallToolRequest, _ struct{}) (*mcp.CallToolResult, listOutput, error) {
+	mcp.AddTool(s, &mcp.Tool{Name: "list_tasks", Description: "List available conversations, including those without a repository.", Annotations: read, Meta: security}, func(ctx context.Context, _ *mcp.CallToolRequest, _ struct{}) (*mcp.CallToolResult, listOutput, error) {
 		out, err := api.list(ctx)
 		toolLog(ctx, "list_tasks", "", err)
 		return nil, out, err

@@ -14,7 +14,7 @@ import (
 )
 
 func testConfig(api, _ string) Config {
-	return Config{APIURL: api, AllowedRepositories: []string{"https://github.com/example/allowed.git"}}
+	return Config{APIURL: api}
 }
 
 func TestConfigRejectsUnsafeSettings(t *testing.T) {
@@ -22,7 +22,7 @@ func TestConfigRejectsUnsafeSettings(t *testing.T) {
 	if err := c.Validate(); err != nil {
 		t.Fatal(err)
 	}
-	tests := []func(*Config){func(c *Config) { c.AllowedRepositories = nil }, func(c *Config) { c.AllowedRepositories = []string{"https://user:pass@example/repo"} }, func(c *Config) { c.APIURL = "http://u:p@api" }}
+	tests := []func(*Config){func(c *Config) { c.APIURL = "http://u:p@api" }, func(c *Config) { c.APIURL = "" }}
 	for i, change := range tests {
 		bad := c
 		change(&bad)
@@ -56,7 +56,7 @@ func TestMCPTaskWorkflow(t *testing.T) {
 				repo = "https://github.com/example/private.git"
 			}
 			_ = json.NewEncoder(w).Encode(conversation{ID: strings.TrimPrefix(r.URL.Path, "/v1/conversations/"), Repository: &repository{URL: repo, Revision: "main"}})
-		case r.Method == "POST" && r.URL.Path == "/v1/conversations/conv-1/messages":
+		case r.Method == "POST" && (r.URL.Path == "/v1/conversations/conv-1/messages" || r.URL.Path == "/v1/conversations/other/messages"):
 			var msg map[string]any
 			_ = json.NewDecoder(r.Body).Decode(&msg)
 			messages = append(messages, msg)
@@ -107,7 +107,7 @@ func TestMCPTaskWorkflow(t *testing.T) {
 		}
 		return result
 	}
-	start := call("start_task", map[string]any{"repository_url": c.AllowedRepositories[0], "revision": "main", "prompt": "fix it", "request_id": "request-1"})
+	start := call("start_task", map[string]any{"repository_url": "https://github.com/example/allowed.git", "revision": "main", "prompt": "fix it", "request_id": "request-1"})
 	encoded, _ := json.Marshal(start.StructuredContent)
 	if !strings.Contains(string(encoded), "conv-1") {
 		t.Fatalf("start result: %s", encoded)
@@ -120,16 +120,13 @@ func TestMCPTaskWorkflow(t *testing.T) {
 	}
 	listing := call("list_tasks", map[string]any{})
 	encoded, _ = json.Marshal(listing.StructuredContent)
-	if !strings.Contains(string(encoded), "conv-1") || strings.Contains(string(encoded), "other") {
+	if !strings.Contains(string(encoded), "conv-1") || !strings.Contains(string(encoded), "other") {
 		t.Fatalf("list: %s", encoded)
 	}
-	bad, err := session.CallTool(context.Background(), &mcp.CallToolParams{Name: "send_message", Arguments: map[string]any{"conversation_id": "other", "prompt": "secret", "request_id": "request-3"}})
-	if err != nil || !bad.IsError {
-		t.Fatalf("unauthorized task accepted: %#v %v", bad, err)
-	}
+	call("send_message", map[string]any{"conversation_id": "other", "prompt": "work on other repo", "request_id": "request-3"})
 	mu.Lock()
 	defer mu.Unlock()
-	if creates != 1 || len(messages) != 2 || messages[0]["clientMessageId"] != "request-1" || messages[1]["clientMessageId"] != "request-2" {
+	if creates != 1 || len(messages) != 3 || messages[0]["clientMessageId"] != "request-1" || messages[1]["clientMessageId"] != "request-2" || messages[2]["clientMessageId"] != "request-3" {
 		t.Fatalf("API calls: creates=%d messages=%#v", creates, messages)
 	}
 }
@@ -163,7 +160,7 @@ func TestStartPartialFailureCanResumeSameConversation(t *testing.T) {
 	defer api.Close()
 	c := testConfig(api.URL, "https://id.example/introspect")
 	a := newAPI(c)
-	in := startInput{RepositoryURL: c.AllowedRepositories[0], Revision: "main", Prompt: "work", RequestID: "retry-1"}
+	in := startInput{RepositoryURL: "https://github.com/example/allowed.git", Revision: "main", Prompt: "work", RequestID: "retry-1"}
 	first, err := a.start(context.Background(), in)
 	if err != nil || first.ConversationID != "conv-1" || first.Warning == "" {
 		t.Fatalf("partial: %#v %v", first, err)
@@ -175,6 +172,6 @@ func TestStartPartialFailureCanResumeSameConversation(t *testing.T) {
 	}
 	in.RepositoryURL = "https://github.com/other/repo"
 	if _, err := a.start(context.Background(), in); err == nil || creates != 1 {
-		t.Fatal("disallowed repository accepted")
+		t.Fatal("retry accepted mismatched repository")
 	}
 }

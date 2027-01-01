@@ -10,7 +10,6 @@ import (
 	"net/http"
 	"net/url"
 	"regexp"
-	"slices"
 	"strings"
 	"time"
 )
@@ -18,9 +17,8 @@ import (
 var validID = regexp.MustCompile(`^[A-Za-z0-9_-]{1,128}$`)
 
 type apiClient struct {
-	base         string
-	repositories []string
-	client       *http.Client
+	base   string
+	client *http.Client
 }
 
 type repository struct {
@@ -68,7 +66,7 @@ func (a *apiClient) call(ctx context.Context, method, path string, body any, out
 	return nil
 }
 
-func (a *apiClient) allowed(ctx context.Context, id string) (*conversation, error) {
+func (a *apiClient) getConversation(ctx context.Context, id string) (*conversation, error) {
 	if !validID.MatchString(id) {
 		return nil, errors.New("invalid conversation ID")
 	}
@@ -76,12 +74,12 @@ func (a *apiClient) allowed(ctx context.Context, id string) (*conversation, erro
 	if err := a.call(ctx, http.MethodGet, "/v1/conversations/"+url.PathEscape(id), nil, &c); err != nil {
 		return nil, err
 	}
-	if c.ID != id || c.Repository == nil || !slices.Contains(a.repositories, c.Repository.URL) {
-		return nil, errors.New("conversation is not accessible")
+	if c.ID != id {
+		return nil, errors.New("Runner API returned an unexpected conversation ID")
 	}
 	return &c, nil
 }
 
 func newAPI(c Config) *apiClient {
-	return &apiClient{base: c.APIURL, repositories: c.AllowedRepositories, client: &http.Client{Timeout: 90 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}}
+	return &apiClient{base: c.APIURL, client: &http.Client{Timeout: 90 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}}
 }

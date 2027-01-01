@@ -26,9 +26,6 @@ spec:
               value: 127.0.0.1:8090
             - name: RUNNER_API_URL
               value: http://runner-api:8080
-            - name: MCP_ALLOWED_REPOSITORIES
-              valueFrom:
-                configMapKeyRef: {name: runner-mcp-config, key: allowed-repositories}
           securityContext:
             allowPrivilegeEscalation: false
             capabilities:
