@@ -17,7 +17,7 @@ libSQLを設定し、`RUNNER_AGENT_URL`を空にすると、Runner APIはKuberne
 5. `runs.MessageDispatcher`がメッセージを保存し、`agentclient.RunAdapter`経由でthreadを開始または再開してturnを送る。
 6. Runner APIがメッセージとrunを返す。
 
-`RUNNER_SESSION_NAMESPACE`はセッションのnamespaceを指定し、省略時は`codex-system`です。`RUNNER_SESSION_DATA_SIZE`と`RUNNER_SESSION_STORAGE_CLASS`でPVC設定を指定できます。Codexのモデルと承認ポリシーは`CODEX_MODEL`と`CODEX_APPROVAL_POLICY`を使用します。承認ポリシーの既定値は`on-request`です。
+`RUNNER_SESSION_NAMESPACE`はセッションのnamespaceを指定し、省略時は`codex-system`です。`RUNNER_SESSION_DATA_SIZE`と`RUNNER_SESSION_STORAGE_CLASS`でPVC設定を指定できます。Codexのモデルと承認ポリシーは`CODEX_MODEL`と`CODEX_APPROVAL_POLICY`を使用します。承認ポリシーの既定値は`never`です。
 
 Runner APIのServiceAccountには、対象namespace内で`codexsessions`をget/create/updateする権限が必要です。`config/rbac/runner-api-role.yaml`にRoleの例があります。CRDとCodexSessionコントローラーも事前に稼働している必要があります。コントローラー側の`RUNNER_AGENT_IMAGE`設定は従来通り必要です。
 

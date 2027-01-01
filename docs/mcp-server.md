@@ -11,7 +11,7 @@
 
 作業を自動監視・通知する機能はありません。Runner API の `clientMessageId` に同じ `request_id` を指定して重複を抑えます。`start_task` が会話 ID と warning を返した場合、受付結果は不明です。状態を確認し、必要なら同じ `conversation_id` と `request_id` で再送してください。会話作成自体の応答が失われた場合は会話 ID を取得できません。`list_tasks` で確認してから判断してください。会話作成とメッセージ送信は一つのトランザクションではありません。既に failed になったメッセージは同じ ID で再実行されない場合があります。状況を確認してから新しい ID で指示してください。
 
-承認の応答ツールは提供しません。承認待ちは PWA で人が判断します。新規セッションの既定ポリシーは `on-request` です。すべての操作に必ず確認を求めるものではなく、Codex の判断と実行環境に依存します。既存 `CodexSession` の `spec.execution.approvalPolicy` は自動変更されません。従来の `never` 等のセッションや独自の `CODEX_APPROVAL_POLICY`、`RUNNER_AGENT_URL` の開発構成は、MCP から使う前にポリシーと実際の挙動を確認してください。
+新規セッションの既定の承認ポリシーは `never` であり、実行中にユーザーへ承認を求めません。MCP は承認の応答ツールを提供しません。既存 `CodexSession` の `spec.execution.approvalPolicy` は自動変更されません。
 
 ## セキュリティ境界
 
@@ -40,7 +40,7 @@ data:
 
 3. `kubectl apply -k config/mcp` でオプションの MCP Deployment を配置します。通常の `kubectl apply -k config/` には含まれません。初回リリース前は `Dockerfile.runner-mcp` をビルドし、overlay で実在するイメージを指定してください。この Deployment は Service を作成しません。
 4. [OpenAI Secure MCP Tunnel の手順](https://developers.openai.com/api/docs/guides/secure-mcp-tunnels)に従い、信頼できる Platform organization と ChatGPT workspace に関連付けたトンネルを作ります。`tunnel-client` を MCP コンテナと同じ Pod のサイドカー等、同じネットワーク名前空間で実行し、上流を `http://127.0.0.1:8090/mcp` に設定します。クライアントのインストール、サイドカー設定、トンネル ID、runtime API key はこのリポジトリでは提供しません。API key は Kubernetes Secret 等で管理し、ログやリポジトリに入れないでください。
-5. ChatGPT のカスタム MCP サーバー設定で **Tunnel** と作成したトンネルを選び、認証は **No authentication** を選択します。ツール一覧が見えることを確認し、許可リポジトリへの依頼・進捗・追加指示・承認待ちを実環境で検証してください。利用可否は Platform と ChatGPT の権限設定に依存します。
+5. ChatGPT のカスタム MCP サーバー設定で **Tunnel** と作成したトンネルを選び、認証は **No authentication** を選択します。ツール一覧が見えることを確認し、許可リポジトリへの依頼・進捗・追加指示を実環境で検証してください。利用可否は Platform と ChatGPT の権限設定に依存します。
 
 `tunnel-client` が停止すると ChatGPT は接続できません。Pod の localhost は別 Pod や Tailnet 上の別ホストから直接到達できないため、上記の同一 Pod 構成が必要です。`kubectl port-forward` は一時的なローカルテストに使えますが、それを常設接続として扱わないでください。
 
