@@ -9,7 +9,6 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
-	"strings"
 	"syscall"
 	"time"
 
@@ -24,12 +23,10 @@ func main() {
 }
 
 func run() error {
-	c := mcpserver.Config{APIURL: os.Getenv("RUNNER_API_URL")}
-	for _, repo := range strings.Split(os.Getenv("MCP_ALLOWED_REPOSITORIES"), "\n") {
-		if repo = strings.TrimSpace(repo); repo != "" {
-			c.AllowedRepositories = append(c.AllowedRepositories, repo)
-		}
+	if _, exists := os.LookupEnv("MCP_ALLOWED_REPOSITORIES"); exists {
+		return errors.New("MCP_ALLOWED_REPOSITORIES has been removed; remove the legacy setting before starting")
 	}
+	c := mcpserver.Config{APIURL: os.Getenv("RUNNER_API_URL")}
 	handler, err := mcpserver.NewHandler(c)
 	if err != nil {
 		return err
