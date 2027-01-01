@@ -52,4 +52,4 @@ gofmt -l cmd internal
 go test ./...
 ```
 
-依存ライブラリはリポジトリのGo 1.24に対応するOpenTelemetry Go `v1.41.0`に固定します。新しい版がGo 1.25以降を必要とする場合は、Goのバージョン更新と併せて検討します。
+依存ライブラリは OpenTelemetry Go `v1.41.0` に固定しています。

@@ -16,6 +16,10 @@ Kubernetes上で会話単位のCodexセッションを起動・停止・再開�
 
 libSQLを設定し、`RUNNER_AGENT_URL`を空にすると、Runner APIは会話ごとの`CodexSession`をKubernetes上で起動してrunを開始します。`RUNNER_AGENT_URL`を設定すると、単一のrunner-agentへ接続する開発用経路になります。`CODEX_MODEL`、`CODEX_CWD`、`CODEX_APPROVAL_POLICY`はthread作成/再開時のオプションです。Kubernetesセッションのnamespace、PVC容量、StorageClassは`RUNNER_SESSION_NAMESPACE`、`RUNNER_SESSION_DATA_SIZE`、`RUNNER_SESSION_STORAGE_CLASS`で指定できます。
 
+## AI からの利用
+
+オプションの MCP サーバーを使うと、ChatGPT などから作業を依頼し、進捗の確認や追加指示ができます。接続とセキュリティの前提は [MCP サーバー](docs/mcp-server.md) を参照してください。
+
 ## 開発
 
 ```bash
@@ -48,13 +52,15 @@ docker build --build-arg CODEX_CLI_VERSION="$(cat CODEX_CLI_VERSION)" \
   --tag ghcr.io/kimata1007/codex-runner-agent:dev .
 docker build -f Dockerfile.runner-pwa \
   --tag ghcr.io/kimata1007/codex-runner-pwa:dev .
+docker build -f Dockerfile.runner-mcp \
+  --tag ghcr.io/kimata1007/codex-runner-mcp:dev .
 ```
 
 `Dockerfile.runner-agent` はGit取得に使う `git` と、固定したCodex CLIのバージョンを含みます。`CODEX_CLI_VERSION`ファイルにバージョンを固定し、CIとリリースで同じ値を使います。
 
 ## Kubernetesデプロイ
 
-1. リリースPRをマージすると、SemVerタグ付きの4つのイメージがGHCRへ公開され、共通Kustomizeマニフェストのイメージタグも同じバージョンに更新されます。リリース方法は[リリース手順](docs/release-process.md)を参照してください。
+1. リリースPRをマージすると、SemVerタグ付きの5つのイメージがGHCRへ公開され、共通Kustomizeマニフェストのイメージタグも同じバージョンに更新されます。リリース方法は[リリース手順](docs/release-process.md)を参照してください。
 2. 同じNamespaceにRunner APIとrunner-agent間で共有するSecretを作成します。ChatGPTログインを使う場合は、認証情報を暗号化する32バイト鍵を生成し、`runner-auth-encryption-key` に設定してください。生成方法と専用認証Secretの説明は[ChatGPT認証ガイド](docs/codex-authentication.md)を参照してください。
 
 ```bash
