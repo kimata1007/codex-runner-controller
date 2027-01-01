@@ -1,5 +1,9 @@
 # Changelog
 
+## [v0.0.26](https://github.com/kimata1007/codex-runner-controller/compare/v0.0.25...v0.0.26) - 2027-01-01
+
+- Pass conversation context to MCP tasks by @gitform-app[bot] in https://github.com/kimata1007/codex-runner-controller/pull/167
+
 ## [v0.0.25](https://github.com/kimata1007/codex-runner-controller/compare/v0.0.24...v0.0.25) - 2027-01-01
 
 - Remove MCP repository allowlist by @kimata1007 in https://github.com/kimata1007/codex-runner-controller/pull/165
