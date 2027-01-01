@@ -16,6 +16,7 @@ type startInput struct {
 	RepositoryURL  string `json:"repository_url,omitempty" jsonschema:"Optional repository URL; provide together with revision"`
 	Revision       string `json:"revision,omitempty" jsonschema:"Git branch tag or commit; provide together with repository_url"`
 	Prompt         string `json:"prompt" jsonschema:"Task to delegate to Codex"`
+	Context        string `json:"context,omitempty" jsonschema:"Optional relevant context from the conversation to include with the task; provide it when available"`
 	RequestID      string `json:"request_id" jsonschema:"Unique stable ID for the first message; reuse it if retrying"`
 	ConversationID string `json:"conversation_id,omitempty" jsonschema:"Conversation ID returned by a previous partial attempt; use when retrying"`
 }
@@ -56,6 +57,13 @@ func (a *apiClient) start(ctx context.Context, in startInput) (taskOutput, error
 	if err := validMessage(in.Prompt, in.RequestID); err != nil {
 		return taskOutput{}, err
 	}
+	prompt := in.Prompt
+	if in.Context != "" {
+		prompt = "Context:\n" + in.Context + "\n\nTask:\n" + in.Prompt
+		if len(prompt) > 100000 {
+			return taskOutput{}, errors.New("combined prompt and context must not exceed 100000 bytes")
+		}
+	}
 	if strings.TrimSpace(in.RepositoryURL) != in.RepositoryURL || strings.HasPrefix(in.RepositoryURL, "-") || strings.ContainsAny(in.RepositoryURL, "\r\n\x00") || strings.TrimSpace(in.Revision) != in.Revision || (in.RepositoryURL == "") != (in.Revision == "") || strings.HasPrefix(in.Revision, "-") || strings.ContainsAny(in.Revision, "\r\n\x00") || len(in.Revision) > 512 {
 		return taskOutput{}, errors.New("repository_url and revision must be provided together")
 	}
@@ -83,7 +91,7 @@ func (a *apiClient) start(ctx context.Context, in startInput) (taskOutput, error
 			return taskOutput{}, errors.New("conversation repository or revision does not match")
 		}
 	}
-	result, err := a.send(ctx, sendInput{ConversationID: id, Prompt: in.Prompt, RequestID: in.RequestID})
+	result, err := a.send(ctx, sendInput{ConversationID: id, Prompt: prompt, RequestID: in.RequestID})
 	if err != nil {
 		return taskOutput{ConversationID: id, Warning: "Message submission failed or its outcome is unknown. Check task status and retry start_task with this conversation_id and the same request_id: " + err.Error()}, nil
 	}
@@ -170,7 +178,7 @@ func newHandler(api *apiClient) http.Handler {
 	security := mcp.Meta{"securitySchemes": []map[string]any{{"type": "noauth"}}}
 	read := &mcp.ToolAnnotations{ReadOnlyHint: true}
 	write := &mcp.ToolAnnotations{ReadOnlyHint: false}
-	mcp.AddTool(s, &mcp.Tool{Name: "start_task", Description: "Start a Codex task, optionally specifying a repository and revision. Returns a conversation ID without waiting for completion. Use a unique request_id, and if a partial result contains a conversation_id retry with that ID and the same request_id.", Annotations: write, Meta: security}, func(ctx context.Context, _ *mcp.CallToolRequest, in startInput) (*mcp.CallToolResult, taskOutput, error) {
+	mcp.AddTool(s, &mcp.Tool{Name: "start_task", Description: "Start a Codex task, optionally specifying a repository and revision. Include relevant context from the conversation in context when available. Returns a conversation ID without waiting for completion. Use a unique request_id, and if a partial result contains a conversation_id retry with that ID, the same request_id and the same prompt and context.", Annotations: write, Meta: security}, func(ctx context.Context, _ *mcp.CallToolRequest, in startInput) (*mcp.CallToolResult, taskOutput, error) {
 		out, err := api.start(ctx, in)
 		if out.Warning != "" {
 			toolLog(ctx, "start_task", out.ConversationID, errors.New("submission uncertain"))
