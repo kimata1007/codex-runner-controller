@@ -1,0 +1,64 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: codex-runner-mcp
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: codex-runner-mcp
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: codex-runner-mcp
+    spec:
+      automountServiceAccountToken: false
+      securityContext:
+        runAsNonRoot: true
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: mcp
+          image: ghcr.io/kimata1007/codex-runner-mcp:v0.0.23
+          imagePullPolicy: IfNotPresent
+          ports:
+            - name: http
+              containerPort: 8090
+          env:
+            - name: MCP_ADDR
+              value: :8090
+            - name: RUNNER_API_URL
+              value: http://runner-api:8080
+            - name: MCP_RESOURCE_URL
+              valueFrom:
+                configMapKeyRef: {name: runner-mcp-config, key: resource-url}
+            - name: MCP_OAUTH_ISSUER
+              valueFrom:
+                configMapKeyRef: {name: runner-mcp-config, key: oauth-issuer}
+            - name: MCP_OAUTH_INTROSPECTION_URL
+              valueFrom:
+                configMapKeyRef: {name: runner-mcp-config, key: introspection-url}
+            - name: MCP_ALLOWED_SUBJECT
+              valueFrom:
+                configMapKeyRef: {name: runner-mcp-config, key: allowed-subject}
+            - name: MCP_ALLOWED_REPOSITORIES
+              valueFrom:
+                configMapKeyRef: {name: runner-mcp-config, key: allowed-repositories}
+            - name: MCP_OAUTH_CLIENT_ID
+              valueFrom:
+                secretKeyRef: {name: runner-mcp-oauth, key: client-id}
+            - name: MCP_OAUTH_CLIENT_SECRET
+              valueFrom:
+                secretKeyRef: {name: runner-mcp-oauth, key: client-secret}
+          readinessProbe:
+            httpGet: {path: /healthz, port: http}
+          livenessProbe:
+            httpGet: {path: /healthz, port: http}
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop: ["ALL"]
+            readOnlyRootFilesystem: true
+          resources:
+            requests: {cpu: 10m, memory: 64Mi}
+            limits: {cpu: 500m, memory: 256Mi}

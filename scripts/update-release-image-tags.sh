@@ -7,7 +7,8 @@ if [[ ! "$TAGPR_NEXT_VERSION" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
   exit 1
 fi
 
-perl -0pi -e 's{(ghcr\.io/kimata1007/codex-runner-(?:api|controller|agent|pwa):)v[0-9]+\.[0-9]+\.[0-9]+}{$1$ENV{TAGPR_NEXT_VERSION}}g' \
+perl -0pi -e 's{(ghcr\.io/kimata1007/codex-runner-(?:api|controller|agent|pwa|mcp):)v[0-9]+\.[0-9]+\.[0-9]+}{$1$ENV{TAGPR_NEXT_VERSION}}g' \
   config/api/deployment.yaml \
   config/manager/deployment.yaml \
-  config/web/deployment.yaml
+  config/web/deployment.yaml \
+  config/mcp/deployment.yaml

@@ -20,7 +20,7 @@ import (
 const (
 	DefaultSessionNamespace    = "codex-system"
 	DefaultSessionDataSize     = "10Gi"
-	DefaultApprovalPolicy      = "never"
+	DefaultApprovalPolicy      = "on-request"
 	DefaultSessionReadyTimeout = 60 * time.Second
 )
 

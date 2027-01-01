@@ -17,7 +17,7 @@ runnerapi
 会話IDを小文字化し、DNSラベルに使えない文字をハイフンに置き換え、63文字以内のService名を作ります。同じ`SessionName`関数をCodexSession作成とendpoint解決で共有します。
 - `KUBERNETES_NAMESPACE`が設定されると、Runner APIはKubernetesのセッション起動とService DNS解決を有効にします。
 - `RUNNER_AGENT_URL`が設定されている場合は固定エンドポイントを優先します。ローカル開発や単一runner-agent互換用です。
-- `CODEX_APPROVAL_POLICY`が未設定の場合、作成するセッションの既定値は`user`です。
+- `CODEX_APPROVAL_POLICY`が未設定の場合、作成するセッションの既定値は`on-request`です。
 - PVCサイズの既定値は`10Gi`、`retain`は`true`です。
 - アイドルタイムアウトの既定値は`1800秒（30分）`です。最後のアクティビティからこの時間が経過すると、ControllerはPodだけを削除し、CR/PVC/Service/DBの会話状態を残します。
 - セッションのReady待ちは既定で60秒です。時間内にReadyにならなければRunner APIは`503 Service Unavailable`を返し、保存済みメッセージを再試行できる状態に戻します。

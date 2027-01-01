@@ -54,6 +54,7 @@ jobs:
         uses: actions/checkout@v7.0.1
       - name: Validate Kustomize output
         run: kubectl kustomize config > /tmp/codex-runner-manifests.yaml
+          kubectl kustomize config/mcp > /tmp/codex-runner-mcp-manifests.yaml
       - name: Validate YAML is non-empty
         run: test -s /tmp/codex-runner-manifests.yaml
 
@@ -71,6 +72,8 @@ jobs:
             dockerfile: Dockerfile.runner-agent
           - name: runner-pwa
             dockerfile: Dockerfile.runner-pwa
+          - name: runner-mcp
+            dockerfile: Dockerfile.runner-mcp
     steps:
       - name: Check out
         uses: actions/checkout@v7.0.1

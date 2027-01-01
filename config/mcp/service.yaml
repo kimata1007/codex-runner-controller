@@ -1,0 +1,12 @@
+apiVersion: v1
+kind: Service
+metadata:
+  name: runner-mcp
+spec:
+  type: ClusterIP
+  selector:
+    app.kubernetes.io/name: codex-runner-mcp
+  ports:
+    - name: http
+      port: 8090
+      targetPort: http
