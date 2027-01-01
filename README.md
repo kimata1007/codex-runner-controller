@@ -18,7 +18,7 @@ libSQLを設定し、`RUNNER_AGENT_URL`を空にすると、Runner APIは会話�
 
 ## AI からの利用
 
-オプションの MCP サーバーを使うと、ChatGPT などから作業を依頼し、進捗の確認や追加指示ができます。OAuth、接続とセキュリティの前提は [MCP サーバー](docs/mcp-server.md) を参照してください。
+オプションの MCP サーバーを使うと、ChatGPT などから作業を依頼し、進捗の確認や追加指示ができます。接続とセキュリティの前提は [MCP サーバー](docs/mcp-server.md) を参照してください。
 
 ## 開発
 

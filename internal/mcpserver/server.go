@@ -9,11 +9,8 @@ import (
 	"net/url"
 	"slices"
 	"strings"
-	"time"
 
-	"github.com/modelcontextprotocol/go-sdk/auth"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
-	"github.com/modelcontextprotocol/go-sdk/oauthex"
 )
 
 type startInput struct {
@@ -157,42 +154,27 @@ func (a *apiClient) list(ctx context.Context) (listOutput, error) {
 }
 
 func toolLog(ctx context.Context, name, conversationID string, err error) {
-	principal := "unknown"
-	if info := auth.TokenInfoFromContext(ctx); info != nil {
-		principal = info.UserID
-	}
 	result := "ok"
 	if err != nil {
 		result = "error"
 	}
-	slog.Info("MCP tool", "subject", principal, "tool", name, "conversation_id", conversationID, "result", result)
+	slog.InfoContext(ctx, "MCP tool", "tool", name, "conversation_id", conversationID, "result", result)
 }
 
-// NewHandler builds a single-tenant OAuth-protected Streamable HTTP MCP endpoint.
+// NewHandler builds a single-user Streamable HTTP MCP endpoint. Access must be restricted by the deployment.
 func NewHandler(c Config) (http.Handler, error) {
 	if err := c.Validate(); err != nil {
 		return nil, err
 	}
-	return newHandler(c, newAPI(c), &http.Client{Timeout: 10 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }})
+	return newHandler(newAPI(c)), nil
 }
 
-func newHandler(c Config, api *apiClient, verifierClient *http.Client) (http.Handler, error) {
+func newHandler(api *apiClient) http.Handler {
 	s := mcp.NewServer(&mcp.Implementation{Name: "codex-runner", Version: "1.0.0"}, nil)
-	resource, _ := url.Parse(c.ResourceURL)
-	metadataURL := resource.Scheme + "://" + resource.Host + "/.well-known/oauth-protected-resource/mcp"
-	security := mcp.Meta{"securitySchemes": []map[string]any{{"type": "oauth2", "scopes": []string{scope}}}}
-	authenticate := func(ctx context.Context) *mcp.CallToolResult {
-		if auth.TokenInfoFromContext(ctx) != nil {
-			return nil
-		}
-		return &mcp.CallToolResult{IsError: true, Content: []mcp.Content{&mcp.TextContent{Text: "Authentication required."}}, Meta: mcp.Meta{"mcp/www_authenticate": []string{fmt.Sprintf(`Bearer resource_metadata=%q, error="invalid_token", error_description="Sign in to use Codex Runner"`, metadataURL)}}}
-	}
+	security := mcp.Meta{"securitySchemes": []map[string]any{{"type": "noauth"}}}
 	read := &mcp.ToolAnnotations{ReadOnlyHint: true}
 	write := &mcp.ToolAnnotations{ReadOnlyHint: false}
 	mcp.AddTool(s, &mcp.Tool{Name: "start_task", Description: "Start a Codex task in an allowed repository. Returns a conversation ID without waiting for completion. Use a unique request_id, and if a partial result contains a conversation_id retry with that ID and the same request_id.", Annotations: write, Meta: security}, func(ctx context.Context, _ *mcp.CallToolRequest, in startInput) (*mcp.CallToolResult, taskOutput, error) {
-		if denied := authenticate(ctx); denied != nil {
-			return denied, taskOutput{}, nil
-		}
 		out, err := api.start(ctx, in)
 		if out.Warning != "" {
 			toolLog(ctx, "start_task", out.ConversationID, errors.New("submission uncertain"))
@@ -202,40 +184,23 @@ func newHandler(c Config, api *apiClient, verifierClient *http.Client) (http.Han
 		return nil, out, err
 	})
 	mcp.AddTool(s, &mcp.Tool{Name: "send_message", Description: "Send an additional instruction to an accessible task. Reuse the same request_id for retries.", Annotations: write, Meta: security}, func(ctx context.Context, _ *mcp.CallToolRequest, in sendInput) (*mcp.CallToolResult, taskOutput, error) {
-		if denied := authenticate(ctx); denied != nil {
-			return denied, taskOutput{}, nil
-		}
 		out, err := api.send(ctx, in)
 		toolLog(ctx, "send_message", in.ConversationID, err)
 		return nil, out, err
 	})
 	mcp.AddTool(s, &mcp.Tool{Name: "get_task", Description: "Get conversation, messages, active runs and pending approvals. Approvals must be decided in the PWA.", Annotations: read, Meta: security}, func(ctx context.Context, _ *mcp.CallToolRequest, in taskInput) (*mcp.CallToolResult, statusOutput, error) {
-		if denied := authenticate(ctx); denied != nil {
-			return denied, statusOutput{}, nil
-		}
 		out, err := api.status(ctx, in)
 		toolLog(ctx, "get_task", in.ConversationID, err)
 		return nil, out, err
 	})
 	mcp.AddTool(s, &mcp.Tool{Name: "list_tasks", Description: "List accessible conversations in allowed repositories.", Annotations: read, Meta: security}, func(ctx context.Context, _ *mcp.CallToolRequest, _ struct{}) (*mcp.CallToolResult, listOutput, error) {
-		if denied := authenticate(ctx); denied != nil {
-			return denied, listOutput{}, nil
-		}
 		out, err := api.list(ctx)
 		toolLog(ctx, "list_tasks", "", err)
 		return nil, out, err
 	})
 	stream := mcp.NewStreamableHTTPHandler(func(*http.Request) *mcp.Server { return s }, &mcp.StreamableHTTPOptions{Stateless: true, JSONResponse: true})
-	protected := auth.RequireBearerToken(verifier(c, verifierClient), &auth.RequireBearerTokenOptions{ResourceMetadataURL: metadataURL, Scopes: []string{scope}})(stream)
 	mux := http.NewServeMux()
-	mux.Handle("/mcp", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Header.Get("Authorization") == "" {
-			stream.ServeHTTP(w, r)
-			return
-		}
-		protected.ServeHTTP(w, r)
-	}))
-	mux.Handle("/.well-known/oauth-protected-resource/mcp", auth.ProtectedResourceMetadataHandler(&oauthex.ProtectedResourceMetadata{Resource: c.ResourceURL, AuthorizationServers: []string{c.IssuerURL}, ScopesSupported: []string{scope}, BearerMethodsSupported: []string{"header"}, ResourceName: "Codex Runner"}))
+	mux.Handle("/mcp", stream)
 	mux.HandleFunc("/healthz", func(w http.ResponseWriter, _ *http.Request) {
 		w.WriteHeader(http.StatusOK)
 		_, _ = w.Write([]byte("ok"))
@@ -247,5 +212,5 @@ func newHandler(c Config, api *apiClient, verifierClient *http.Client) (http.Han
 		}
 		r.Body = http.MaxBytesReader(w, r.Body, 1<<20)
 		mux.ServeHTTP(w, r)
-	}), nil
+	})
 }

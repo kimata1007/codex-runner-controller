@@ -3,4 +3,3 @@ kind: Kustomization
 namespace: codex-system
 resources:
   - deployment.yaml
-  - service.yaml
