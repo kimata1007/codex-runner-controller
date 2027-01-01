@@ -1,5 +1,9 @@
 # Changelog
 
+## [v0.0.25](https://github.com/kimata1007/codex-runner-controller/compare/v0.0.24...v0.0.25) - 2027-01-01
+
+- Remove MCP repository allowlist by @kimata1007 in https://github.com/kimata1007/codex-runner-controller/pull/165
+
 ## [v0.0.24](https://github.com/kimata1007/codex-runner-controller/compare/v0.0.23...v0.0.24) - 2027-01-01
 
 - Add private MCP server for Codex task delegation by @kimata1007 in https://github.com/kimata1007/codex-runner-controller/pull/163
